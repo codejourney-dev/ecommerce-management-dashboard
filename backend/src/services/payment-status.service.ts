@@ -1,10 +1,10 @@
-
 import {
   PaymentMethod,
   PaymentStatus,
+  type Prisma,
 } from "../../generated/prisma/client.js";
 
-import {prisma} from "../config/prisma.js";
+import { prisma } from "../config/prisma.js";
 
 import { canTransitionPaymentStatus } from "../utils/payment-status-transitions.js";
 
@@ -66,14 +66,13 @@ function validateActor(actor: PaymentStatusActor): void {
 }
 
 /**
- * Updates the status of a payment.
- *
- * Uses a transaction and a conditional update to prevent
- * concurrent requests from overwriting each other's changes.
+ * Validates input that does not require a database lookup.
+ * Keeping this separate lets the standalone service reject invalid input
+ * before opening a transaction, while transaction callers get the same checks.
  */
-export async function updatePaymentStatus(
+function validateUpdatePaymentStatusInput(
   input: UpdatePaymentStatusInput,
-) {
+): string {
   const paymentId = input.paymentId?.trim();
 
   if (!paymentId) {
@@ -106,132 +105,145 @@ export async function updatePaymentStatus(
     );
   }
 
-  return prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-    });
+  return paymentId;
+}
 
-    if (!payment) {
-      throw new PaymentStatusServiceError(
-        "Payment not found.",
-        "PAYMENT_NOT_FOUND",
-        404,
-      );
-    }
+/**
+ * Updates a payment status using an existing transaction.
+ *
+ * This function does not create or commit a transaction. The caller owns the
+ * transaction lifecycle, allowing payment, attempt, and order changes to be
+ * committed atomically.
+ */
+export async function updatePaymentStatusInTransaction(
+  tx: Prisma.TransactionClient,
+  input: UpdatePaymentStatusInput,
+) {
+  const paymentId = validateUpdatePaymentStatusInput(input);
 
-    const currentStatus = payment.status;
-    const nextStatus = input.nextStatus;
+  const payment = await tx.payment.findUnique({
+    where: {
+      id: paymentId,
+    },
+  });
 
-    if (!canTransitionPaymentStatus(currentStatus, nextStatus)) {
-      throw new PaymentStatusServiceError(
-        `Payment cannot transition from ${currentStatus} to ${nextStatus}.`,
-        "INVALID_PAYMENT_STATUS_TRANSITION",
-        400,
-      );
-    }
+  if (!payment) {
+    throw new PaymentStatusServiceError(
+      "Payment not found.",
+      "PAYMENT_NOT_FOUND",
+      404,
+    );
+  }
 
-    // Only online payments can enter PROCESSING.
-    if (
-      nextStatus === PaymentStatus.PROCESSING &&
-      payment.method !== PaymentMethod.ONLINE
+  const currentStatus = payment.status;
+  const nextStatus = input.nextStatus;
+
+  if (!canTransitionPaymentStatus(currentStatus, nextStatus)) {
+    throw new PaymentStatusServiceError(
+      `Payment cannot transition from ${currentStatus} to ${nextStatus}.`,
+      "INVALID_PAYMENT_STATUS_TRANSITION",
+      400,
+    );
+  }
+
+  // Only online payments can enter PROCESSING.
+  if (
+    nextStatus === PaymentStatus.PROCESSING &&
+    payment.method !== PaymentMethod.ONLINE
+  ) {
+    throw new PaymentStatusServiceError(
+      "Only online payments can enter processing status.",
+      "INVALID_PAYMENT_PROCESSING_METHOD",
+      400,
+    );
+  }
+
+  const isManualPayment = isManualPaymentMethod(payment.method);
+  const isSuccessfulTransition = nextStatus === PaymentStatus.SUCCEEDED;
+
+  if (isSuccessfulTransition) {
+    if (isManualPayment) {
+      if (
+        currentStatus !== PaymentStatus.PENDING ||
+        input.actor.type !== "ADMIN"
+      ) {
+        throw new PaymentStatusServiceError(
+          "Manual payments must be confirmed by an admin while pending.",
+          "MANUAL_PAYMENT_CONFIRMATION_REQUIRED",
+          403,
+        );
+      }
+    } else if (
+      currentStatus !== PaymentStatus.PROCESSING ||
+      input.actor.type !== "SYSTEM"
     ) {
       throw new PaymentStatusServiceError(
-        "Only online payments can enter processing status.",
-        "INVALID_PAYMENT_PROCESSING_METHOD",
-        400,
+        "Online payments can only be confirmed by the system after processing.",
+        "ONLINE_PAYMENT_VERIFICATION_REQUIRED",
+        403,
       );
     }
+  }
 
-    // A failed payment can only be retried if it is online.
-    // if (
-    //   currentStatus === PaymentStatus.FAILED &&
-    //   nextStatus === PaymentStatus.PROCESSING &&
-    //   payment.method !== PaymentMethod.ONLINE
-    // ) {
-    //   throw new PaymentStatusServiceError(
-    //     "Only online payments can be retried.",
-    //     "PAYMENT_RETRY_NOT_ALLOWED",
-    //     400,
-    //   );
-    // }
+  const now = new Date();
 
-    const isManualPayment = isManualPaymentMethod(payment.method);
+  const updateData = {
+    status: nextStatus,
 
-    const isSuccessfulTransition =
-      nextStatus === PaymentStatus.SUCCEEDED;
+    ...(isSuccessfulTransition && {
+      paidAt: now,
+    }),
 
-    if (isSuccessfulTransition) {
-      if (isManualPayment) {
-        if (
-          currentStatus !== PaymentStatus.PENDING ||
-          input.actor.type !== "ADMIN"
-        ) {
-          throw new PaymentStatusServiceError(
-            "Manual payments must be confirmed by an admin while pending.",
-            "MANUAL_PAYMENT_CONFIRMATION_REQUIRED",
-            403,
-          );
-        }
-      } else {
-        if (
-          currentStatus !== PaymentStatus.PROCESSING ||
-          input.actor.type !== "SYSTEM"
-        ) {
-          throw new PaymentStatusServiceError(
-            "Online payments can only be confirmed by the system after processing.",
-            "ONLINE_PAYMENT_VERIFICATION_REQUIRED",
-            403,
-          );
-        }
-      }
-    }
-
-    const now = new Date();
-
-    const updateData = {
-      status: nextStatus,
-
-      ...(isSuccessfulTransition && {
-        paidAt: now,
+    ...(isSuccessfulTransition &&
+      isManualPayment &&
+      input.actor.type === "ADMIN" && {
+        confirmedByAdminId: input.actor.adminId,
+        confirmedAt: now,
       }),
+  };
 
-      ...(isSuccessfulTransition &&
-        isManualPayment &&
-        input.actor.type === "ADMIN" && {
-          confirmedByAdminId: input.actor.adminId,
-          confirmedAt: now,
-        }),
-    };
+  const updateResult = await tx.payment.updateMany({
+    where: {
+      id: paymentId,
+      status: currentStatus,
+    },
+    data: updateData,
+  });
 
-    const updateResult = await tx.payment.updateMany({
-      where: {
-        id: paymentId,
-        status: currentStatus,
-      },
-      data: updateData,
-    });
+  if (updateResult.count !== 1) {
+    throw new PaymentStatusServiceError(
+      "Payment status was changed by another operation. Please retry.",
+      "PAYMENT_STATUS_CONFLICT",
+      409,
+    );
+  }
 
-    if (updateResult.count !== 1) {
-      throw new PaymentStatusServiceError(
-        "Payment status was changed by another operation. Please retry.",
-        "PAYMENT_STATUS_CONFLICT",
-        409,
-      );
-    }
-
-    return tx.payment.findUnique({
-      where: {
-        id: paymentId,
-      },
-      include: {
-        orders: {
-          select: {
-            orderNumber: true,
-          },
+  return tx.payment.findUnique({
+    where: {
+      id: paymentId,
+    },
+    include: {
+      orders: {
+        select: {
+          orderNumber: true,
         },
       },
-    });
+    },
   });
+}
+
+/**
+ * Updates the status of a payment in its own transaction.
+ *
+ * Existing callers can continue using this function unchanged.
+ */
+export async function updatePaymentStatus(
+  input: UpdatePaymentStatusInput,
+) {
+  // Reject invalid input before opening a database transaction.
+  validateUpdatePaymentStatusInput(input);
+
+  return prisma.$transaction((tx) =>
+    updatePaymentStatusInTransaction(tx, input),
+  );
 }

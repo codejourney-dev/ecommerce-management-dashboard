@@ -15,6 +15,9 @@ import warehouseRoutes from "./routes/warehouse.routes.js";
 import inventoryRoutes from "./routes/inventory.routes.js";
 import inventoryMovementRoutes from "./routes/inventory-movement.routes.js";
 import orderRoutes from "./routes/order.routes.js";
+import { createPaymentCallbackRouter,} from "./routes/payment-callback.routes.js";
+import { paymentGatewayRegistry, } from "./payments/gateways/payment-gateway.registry-instance.js";
+
 
 import {
     PRODUCT_IMAGE_PUBLIC_PREFIX,
@@ -70,6 +73,7 @@ app.use("/api/warehouses", warehouseRoutes);
 app.use("/api/inventory", inventoryRoutes);
 app.use("/api/inventory-movements", inventoryMovementRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/payment-callbacks", createPaymentCallbackRouter(paymentGatewayRegistry),);
 
 
 app.get("/", (_req, res) => {

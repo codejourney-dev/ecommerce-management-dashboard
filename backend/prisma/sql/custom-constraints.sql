@@ -926,3 +926,58 @@ EXCLUDE USING GIST (
     tstzrange("starts_at", "ends_at", '[)') WITH &&
 )
 WHERE (is_active = TRUE);
+
+-- =========================================================
+-- 10.06 — Payment Attempts & Gateway Integration
+-- =========================================================
+
+-- A payment may have only one active attempt at a time.
+-- PENDING and INITIATED are considered active.
+-- This complements, but does not replace, service-level concurrency control.
+CREATE UNIQUE INDEX "payment_attempts_one_active_per_payment"
+ON "payment_attempts" ("payment_id")
+WHERE "status" IN ('PENDING', 'INITIATED');
+
+
+-- =========================================================
+-- 10.07 — Order Payment Deadline & Attempt Integrity
+-- =========================================================
+
+-- Backfill existing customer orders before enforcing the deadline rule.
+-- Use the configured deadline when available; otherwise use 15 minutes.
+UPDATE "orders" AS o
+SET "payment_deadline_at" =
+    o."placed_at" + make_interval(
+        mins => COALESCE(
+            (SELECT ss."payment_deadline_minutes"
+             FROM "store_settings" AS ss
+             WHERE ss."key" = 'default'),
+            15
+        )
+    )
+WHERE o."source" = 'CUSTOMER'
+  AND o."payment_deadline_at" IS NULL;
+
+-- Every customer-originated order must have a payment deadline.
+ALTER TABLE "orders"
+ADD CONSTRAINT "orders_customer_payment_deadline_required"
+CHECK (
+    "source" <> 'CUSTOMER'
+    OR "payment_deadline_at" IS NOT NULL
+);
+
+-- A payment deadline cannot precede the order placement time.
+ALTER TABLE "orders"
+ADD CONSTRAINT "orders_payment_deadline_check"
+CHECK (
+    "payment_deadline_at" IS NULL
+    OR "payment_deadline_at" >= "placed_at"
+);
+
+-- Payment policy settings must be positive.
+ALTER TABLE "store_settings"
+ADD CONSTRAINT "store_settings_payment_policy_check"
+CHECK (
+    "payment_deadline_minutes" > 0
+    AND "max_unpaid_orders_per_customer" > 0
+);

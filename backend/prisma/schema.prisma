@@ -630,6 +630,7 @@ model Order {
   placedAt                DateTime        @map("placed_at") @db.Timestamptz(6)
   createdAt               DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt               DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  paymentDeadlineAt       DateTime?       @map("payment_deadline_at") @db.Timestamptz(6)
 
   customer        Customer?            @relation(fields: [customerId], references: [id], onDelete: Restrict)
   createdByAdmin  AdminUser?           @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
@@ -642,6 +643,8 @@ model Order {
   couponRedemption  CouponRedemption?
   returnRequests    ReturnRequest[]
 
+  @@index([status, paymentDeadlineAt])
+  @@index([customerId, status, createdAt])
   @@index([customerId, createdAt])
   @@index([createdByAdminId, createdAt])
   @@index([couponId])
@@ -815,6 +818,7 @@ model Payment {
 
 
   @@unique([id, orderId])
+  @@index([status, createdAt])
   @@map("payments")
 }
 
@@ -830,27 +834,34 @@ enum PaymentAttemptStatus {
 }
 
 model PaymentAttempt {
-  id                    String               @id @default(uuid()) @db.Uuid
-  paymentId             String               @map("payment_id") @db.Uuid
-  orderId               String               @map("order_id") @db.Uuid
-  providerId            String               @map("provider_id") @db.Uuid
-  providerTransactionId String?              @map("provider_transaction_id") @db.VarChar(150)
-  authority             String?              @db.VarChar(150)
-  amountRial            BigInt               @map("amount_rial") @db.BigInt
-  status                PaymentAttemptStatus @default(PENDING)
-  failureCode           String?              @map("failure_code") @db.VarChar(100)
-  failureMessage        String?              @map("failure_message") @db.Text
-  idempotencyKey        String               @unique @map("idempotency_key") @db.VarChar(100)
-  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                    String                @id @default(uuid()) @db.Uuid
+  paymentId             String                @map("payment_id") @db.Uuid
+  paymentUrl            String?               @map("payment_url") @db.Text
+  orderId               String                @map("order_id") @db.Uuid
+  providerId            String                @map("provider_id") @db.Uuid
+  providerTransactionId String?               @map("provider_transaction_id") @db.VarChar(150)
+  authority             String?               @db.VarChar(150)
+  amountRial            BigInt                @map("amount_rial") @db.BigInt
+  status                PaymentAttemptStatus  @default(PENDING)
+  failureCode           String?               @map("failure_code") @db.VarChar(100)
+  failureMessage        String?               @map("failure_message") @db.Text
+  idempotencyKey        String                @unique @map("idempotency_key") @db.VarChar(100)
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt             DateTime?             @map("expires_at") @db.Timestamptz(6)
+  initiatedAt           DateTime?             @map("initiated_at") @db.Timestamptz(6)
+  completedAt           DateTime?             @map("completed_at") @db.Timestamptz(6)
 
   refunds         Refund[]
   payment         Payment         @relation(fields: [paymentId, orderId], references: [id, orderId], onDelete: Restrict)
   paymentProvider PaymentProvider @relation(fields: [providerId], references: [id], onDelete: Restrict)
 
+
+  @@unique([providerId, authority])
+  @@unique([providerId, providerTransactionId])
   @@unique([id, paymentId, orderId])
-  @@index([paymentId])
-  @@index([providerId])
+  @@index([paymentId, createdAt])
+  @@index([providerId, createdAt])
   @@map("payment_attempts")
 }
 
@@ -1098,18 +1109,20 @@ model AuditLog {
 
 //13.Store Settings 
 model StoreSetting {
-  id                   String   @id @default(uuid()) @db.Uuid
-  key                  String   @unique @default("default") @db.VarChar(20)
-  storeName            String   @map("store_name") @db.VarChar(200)
-  timezone             String   @db.VarChar(50)
-  taxEnabled           Boolean  @map("tax_enabled") @db.Boolean
-  defaultTaxRate       Decimal  @map("default_tax_rate") @db.Decimal(5, 2)
-  lowStockThreshold    Int      @map("low_stock_threshold") @db.Integer
-  supportContactNumber String   @map("support_contact_number") @db.VarChar(16)
-  storeEmail           String   @map("store_email") @db.VarChar(255)
-  storeAddress         String   @map("store_address") @db.Text
-  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                          String    @id @default(uuid()) @db.Uuid
+  key                         String    @unique @default("default") @db.VarChar(20)
+  storeName                   String    @map("store_name") @db.VarChar(200)
+  timezone                    String    @db.VarChar(50)
+  taxEnabled                  Boolean   @map("tax_enabled") @db.Boolean
+  defaultTaxRate              Decimal   @map("default_tax_rate") @db.Decimal(5, 2)
+  lowStockThreshold           Int       @map("low_stock_threshold") @db.Integer
+  paymentDeadlineMinutes      Int       @default(15) @map("payment_deadline_minutes") @db.Integer
+  maxUnpaidOrdersPerCustomer  Int       @default(3) @map("max_unpaid_orders_per_customer") @db.Integer
+  supportContactNumber        String    @map("support_contact_number") @db.VarChar(16)
+  storeEmail                  String    @map("store_email") @db.VarChar(255)
+  storeAddress                String    @map("store_address") @db.Text
+  createdAt                   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("store_settings")
 }

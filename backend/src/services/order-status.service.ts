@@ -1,7 +1,6 @@
-
 import {
     OrderStatus,
-    Prisma,
+    type Prisma,
 } from "../../generated/prisma/client.js";
 
 import { prisma } from "../config/prisma.js";
@@ -36,87 +35,96 @@ export interface UpdateOrderStatusInput {
     note?: string | null;
 }
 
+// Update Order Status Inside an Existing Transaction
+
+export async function updateOrderStatusInTransaction(
+    tx: Prisma.TransactionClient,
+    input: UpdateOrderStatusInput
+) {
+    // Find Order
+
+    const order = await tx.order.findUnique({
+        where: {
+            id: input.orderId,
+        },
+        select: {
+            id: true,
+            status: true,
+            fulfillmentType: true,
+        },
+    });
+
+    if (!order) {
+        throw new OrderStatusServiceError(
+            "Order not found.",
+            "ORDER_NOT_FOUND",
+            404
+        );
+    }
+
+    // Validate Status Transition
+
+    const isAllowed = canTransitionOrderStatus(
+        order.status,
+        input.newStatus,
+        order.fulfillmentType
+    );
+
+    if (!isAllowed) {
+        throw new OrderStatusServiceError(
+            `Cannot change order status from ${order.status} to ${input.newStatus}.`,
+            "INVALID_ORDER_STATUS_TRANSITION"
+        );
+    }
+
+    // Update Order Status
+
+    const updateResult = await tx.order.updateMany({
+        where: {
+            id: order.id,
+            status: order.status,
+        },
+        data: {
+            status: input.newStatus,
+        },
+    });
+
+    if (updateResult.count !== 1) {
+        throw new OrderStatusServiceError(
+            "Order status was modified by another request.",
+            "ORDER_STATUS_CONFLICT",
+            409
+        );
+    }
+
+    // Create Status History
+
+    await createOrderStatusHistory(
+        {
+            orderId: order.id,
+            oldStatus: order.status,
+            newStatus: input.newStatus,
+            changedBy: input.changedBy,
+            note: input.note,
+        },
+        tx
+    );
+
+    // Return Updated Order
+
+    return tx.order.findUniqueOrThrow({
+        where: {
+            id: order.id,
+        },
+    });
+}
+
 // Update Order Status
 
 export async function updateOrderStatus(
     input: UpdateOrderStatusInput
 ) {
-    return prisma.$transaction(async (tx) => {
-        // Find Order
-
-        const order = await tx.order.findUnique({
-            where: {
-                id: input.orderId,
-            },
-            select: {
-                id: true,
-                status: true,
-                fulfillmentType: true,
-            },
-        });
-
-        if (!order) {
-            throw new OrderStatusServiceError(
-                "Order not found.",
-                "ORDER_NOT_FOUND",
-                404
-            );
-        }
-
-        // Validate Status Transition
-
-        const isAllowed = canTransitionOrderStatus(
-            order.status,
-            input.newStatus,
-            order.fulfillmentType
-        );
-
-        if (!isAllowed) {
-            throw new OrderStatusServiceError(
-                `Cannot change order status from ${order.status} to ${input.newStatus}.`,
-                "INVALID_ORDER_STATUS_TRANSITION"
-            );
-        }
-
-        // Update Order Status
-
-        const updateResult = await tx.order.updateMany({
-            where: {
-                id: order.id,
-                status: order.status,
-            },
-            data: {
-                status: input.newStatus,
-            },
-        });
-
-        if (updateResult.count !== 1) {
-            throw new OrderStatusServiceError(
-                "Order status was modified by another request.",
-                "ORDER_STATUS_CONFLICT",
-                409
-            );
-        }
-
-        // Create Status History
-
-        await createOrderStatusHistory(
-            {
-                orderId: order.id,
-                oldStatus: order.status,
-                newStatus: input.newStatus,
-                changedBy: input.changedBy,
-                note: input.note,
-            },
-            tx
-        );
-
-        // Return Updated Order
-
-        return tx.order.findUniqueOrThrow({
-            where: {
-                id: order.id,
-            },
-        });
-    });
+    return prisma.$transaction((tx) =>
+        updateOrderStatusInTransaction(tx, input)
+    );
 }
