@@ -1,4 +1,3 @@
-
 import { randomUUID } from "node:crypto";
 
 import type { PaymentGateway } from "./payment-gateway.interface.js";
@@ -9,6 +8,10 @@ import type {
   GatewayCallbackStatus,
   GatewayPaymentRequest,
   GatewayPaymentResponse,
+  GatewayRefundRequest,
+  GatewayRefundResponse,
+  GatewayRefundStatusRequest,
+  GatewayRefundStatusResponse,
   GatewayVerificationRequest,
   GatewayVerificationResponse,
 } from "./payment-gateway.types.js";
@@ -16,10 +19,9 @@ import type {
 export interface MockPaymentGatewayOptions {
   paymentUrlBase?: string;
   callbackStatus?: GatewayCallbackStatus;
-  verificationResult?: Omit<
-    GatewayVerificationResponse,
-    "rawResponse"
-  >;
+  verificationResult?: Omit<GatewayVerificationResponse, "rawResponse">;
+  refundResult?: Omit<GatewayRefundResponse, "rawResponse">;
+  refundStatusResult?: Omit<GatewayRefundStatusResponse, "rawResponse">;
 }
 
 export class MockPaymentGateway implements PaymentGateway {
@@ -31,6 +33,11 @@ export class MockPaymentGateway implements PaymentGateway {
     GatewayVerificationResponse,
     "rawResponse"
   >;
+  private readonly refundResult?: Omit<GatewayRefundResponse, "rawResponse">;
+  private readonly refundStatusResult?: Omit<
+    GatewayRefundStatusResponse,
+    "rawResponse"
+  >;
 
   constructor(options: MockPaymentGatewayOptions = {}) {
     this.paymentUrlBase =
@@ -38,12 +45,11 @@ export class MockPaymentGateway implements PaymentGateway {
 
     this.callbackStatus = options.callbackStatus ?? "UNKNOWN";
     this.verificationResult = options.verificationResult;
+    this.refundResult = options.refundResult;
+    this.refundStatusResult = options.refundStatusResult;
   }
 
-  /**
-   * Creates a simulated payment request.
-   * No real network request is made.
-   */
+  /** Creates a simulated payment request. No real network request is made. */
   async createPayment(
     request: GatewayPaymentRequest,
   ): Promise<GatewayPaymentResponse> {
@@ -70,9 +76,7 @@ export class MockPaymentGateway implements PaymentGateway {
     };
   }
 
-  /**
-   * Parses a simulated callback.
-   */
+  /** Parses a simulated callback. */
   parseCallback(input: GatewayCallbackInput): GatewayCallbackData {
     const authority = this.getQueryValue(input, "authority");
     const statusValue =
@@ -92,9 +96,7 @@ export class MockPaymentGateway implements PaymentGateway {
     };
   }
 
-  /**
-   * Simulates payment verification.
-   */
+  /** Simulates payment verification. */
   async verifyPayment(
     request: GatewayVerificationRequest,
   ): Promise<GatewayVerificationResponse> {
@@ -132,6 +134,103 @@ export class MockPaymentGateway implements PaymentGateway {
     };
   }
 
+  /**
+   * Simulates a gateway refund.
+   *
+   * The configured result makes it possible to test SUCCEEDED, FAILED,
+   * PENDING and UNKNOWN flows without contacting a real provider.
+   */
+  async refund(
+    request: GatewayRefundRequest,
+  ): Promise<GatewayRefundResponse> {
+    this.validateRefundRequest(request);
+
+    const defaultRefundId = `mock_refund_${request.refundId}`;
+
+    return {
+      status: this.refundResult?.status ?? "SUCCEEDED",
+      gatewayRefundId:
+        this.refundResult?.gatewayRefundId ?? defaultRefundId,
+      message:
+        this.refundResult?.message ??
+        "Mock gateway refund processed successfully.",
+      rawResponse: {
+        simulated: true,
+        refundId: request.refundId,
+        paymentAttemptId: request.paymentAttemptId,
+        amountRial: request.amountRial.toString(),
+        idempotencyKey: request.idempotencyKey,
+        configuredResult: this.refundResult ?? null,
+      },
+    };
+  }
+
+  /** Simulates querying the state of an existing gateway refund. */
+  async getRefundStatus(
+    request: GatewayRefundStatusRequest,
+  ): Promise<GatewayRefundStatusResponse> {
+    if (!request.refundId.trim()) {
+      throw new Error("Refund ID is required.");
+    }
+
+    if (!request.paymentAttemptId.trim()) {
+      throw new Error("Payment attempt ID is required.");
+    }
+
+    if (!request.idempotencyKey.trim()) {
+      throw new Error("Refund idempotency key is required.");
+    }
+
+    if (this.refundStatusResult) {
+      return {
+        ...this.refundStatusResult,
+        rawResponse: {
+          simulated: true,
+          refundId: request.refundId,
+          paymentAttemptId: request.paymentAttemptId,
+          gatewayRefundId: request.gatewayRefundId,
+          idempotencyKey: request.idempotencyKey,
+        },
+      };
+    }
+
+    return {
+      status: "UNKNOWN",
+      gatewayRefundId: request.gatewayRefundId,
+      message: "No mock refund status result has been configured.",
+      rawResponse: {
+        simulated: true,
+        refundId: request.refundId,
+        paymentAttemptId: request.paymentAttemptId,
+        idempotencyKey: request.idempotencyKey,
+      },
+    };
+  }
+
+  private validateRefundRequest(request: GatewayRefundRequest): void {
+    if (!request.refundId.trim()) {
+      throw new Error("Refund ID is required.");
+    }
+
+    if (!request.paymentAttemptId.trim()) {
+      throw new Error("Payment attempt ID is required.");
+    }
+
+    if (request.amountRial <= 0n) {
+      throw new Error("Refund amount must be greater than zero.");
+    }
+
+    if (!request.idempotencyKey.trim()) {
+      throw new Error("Refund idempotency key is required.");
+    }
+
+    if (!request.authority?.trim() && !request.transactionId?.trim()) {
+      throw new Error(
+        "A payment authority or provider transaction ID is required.",
+      );
+    }
+  }
+
   private getQueryValue(
     input: GatewayCallbackInput,
     key: string,
@@ -145,9 +244,7 @@ export class MockPaymentGateway implements PaymentGateway {
     return value;
   }
 
-  private normalizeCallbackStatus(
-    value: string,
-  ): GatewayCallbackStatus {
+  private normalizeCallbackStatus(value: string): GatewayCallbackStatus {
     switch (value.trim().toLowerCase()) {
       case "success":
       case "succeeded":

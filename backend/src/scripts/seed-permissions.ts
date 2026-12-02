@@ -150,6 +150,20 @@ const permissions = [
     description: "Manage payment operations",
   },
 
+  // Refunds
+  {
+    name: "refunds.view",
+    description: "View refund records and their status",
+  },
+  {
+    name: "refunds.create",
+    description: "Create refund requests",
+  },
+  {
+    name: "refunds.update",
+    description: "Process and manage refund operations",
+  },
+
   // Inventory
   {
     name: "inventory.view",

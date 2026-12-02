@@ -1,4 +1,3 @@
-
 export type GatewayCallbackStatus =
   | "SUCCESS"
   | "FAILED"
@@ -9,6 +8,18 @@ export type GatewayWebhookEventType =
   | "PAYMENT_SUCCEEDED"
   | "PAYMENT_FAILED"
   | "PAYMENT_CANCELLED"
+  | "UNKNOWN";
+
+/**
+ * Normalized result of a refund operation.
+ *
+ * PENDING means the provider accepted the request but has not confirmed
+ * its final outcome. UNKNOWN means the outcome could not be determined.
+ */
+export type GatewayRefundStatus =
+  | "SUCCEEDED"
+  | "FAILED"
+  | "PENDING"
   | "UNKNOWN";
 
 export interface GatewayPaymentRequest {
@@ -64,6 +75,66 @@ export interface GatewayVerificationResponse {
   rawResponse?: unknown;
 }
 
+export interface GatewayRefundRequest {
+  /** Internal Refund UUID; also used as the stable idempotency key. */
+  refundId: string;
+
+  /** Internal successful PaymentAttempt UUID. */
+  paymentAttemptId: string;
+
+  /** Provider payment authority, when the provider uses one. */
+  authority?: string;
+
+  /** Provider payment transaction/reference ID, when available. */
+  transactionId?: string;
+
+  /** Refund amount in Rial. Never convert this to a JS number. */
+  amountRial: bigint;
+
+  /**
+   * Stable key reused for every retry of this same refund request.
+   * The caller should normally pass refundId.
+   */
+  idempotencyKey: string;
+
+  reason?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface GatewayRefundResponse {
+  status: GatewayRefundStatus;
+
+  /** Provider-generated refund reference, if one is available. */
+  gatewayRefundId?: string;
+
+  message?: string;
+  rawResponse?: unknown;
+}
+
+export interface GatewayRefundStatusRequest {
+  /** Internal Refund UUID. */
+  refundId: string;
+
+  /** Internal successful PaymentAttempt UUID. */
+  paymentAttemptId: string;
+
+  /** Provider-generated refund reference, if previously received. */
+  gatewayRefundId?: string;
+
+  /** Same stable key used when the refund was initiated. */
+  idempotencyKey: string;
+
+  authority?: string;
+  transactionId?: string;
+}
+
+export interface GatewayRefundStatusResponse {
+  status: GatewayRefundStatus;
+  gatewayRefundId?: string;
+  message?: string;
+  rawResponse?: unknown;
+}
+
 export interface GatewayWebhookInput {
   headers: Record<string, string | string[] | undefined>;
   rawBody: string | Uint8Array;
@@ -82,6 +153,9 @@ export interface GatewayWebhookEvent {
 export type GatewayErrorCode =
   | "PAYMENT_REQUEST_FAILED"
   | "PAYMENT_VERIFICATION_FAILED"
+  | "REFUND_REQUEST_FAILED"
+  | "REFUND_STATUS_CHECK_FAILED"
+  | "REFUND_NOT_SUPPORTED"
   | "INVALID_CALLBACK"
   | "INVALID_WEBHOOK"
   | "WEBHOOK_NOT_SUPPORTED"

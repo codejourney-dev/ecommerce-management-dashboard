@@ -23,6 +23,10 @@ const rolePermissions: Record<string, string[]> = {
     "payments.view",
     "payments.manage",
 
+    "refunds.view",
+    "refunds.create",
+    "refunds.update",
+
     "inventory.view",
     "inventory.manage",
 
@@ -65,6 +69,10 @@ const rolePermissions: Record<string, string[]> = {
     "payments.view",
     "payments.manage",
 
+    "refunds.view",
+    "refunds.create",
+    "refunds.update",
+
     "inventory.view",
     "customers.view",
 
@@ -75,6 +83,7 @@ const rolePermissions: Record<string, string[]> = {
     "dashboard.view",
     "orders.view",
     "customers.view",
+    "refunds.view",
   ],
 };
 

@@ -36,17 +36,17 @@ model AdminUser {
   updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt       DateTime?   @map("deleted_at") @db.Timestamptz(6)
 
-  adminUserRoles      AdminUserRole[]
-  otpChallenges       AdminOtpChallenge[]
-  sessions            AdminSession[]
-  auditLogs           AuditLog[]
-  orderHistory        OrderStatusHistory[]
-  inventoryMovements  InventoryMovement[]
-  createdOrders       Order[]
-  recordedPayments    Payment[] @relation("PaymentRecordedBy")
-  confirmedPayments   Payment[] @relation("PaymentConfirmedBy")
-  createdRefunds      Refund[]  @relation("RefundCreatedBy")
-  processedRefunds    Refund[]  @relation("RefundProcessedBy")
+  adminUserRoles     AdminUserRole[]
+  otpChallenges      AdminOtpChallenge[]
+  sessions           AdminSession[]
+  auditLogs          AuditLog[]
+  orderHistory       OrderStatusHistory[]
+  inventoryMovements InventoryMovement[]
+  createdOrders      Order[]
+  recordedPayments   Payment[]            @relation("PaymentRecordedBy")
+  confirmedPayments  Payment[]            @relation("PaymentConfirmedBy")
+  createdRefunds     Refund[]             @relation("RefundCreatedBy")
+  processedRefunds   Refund[]             @relation("RefundProcessedBy")
 
   @@map("admin_users")
 }
@@ -191,6 +191,7 @@ model Customer {
   redemptions       CouponRedemption[]
   reviews           Review[]
   returnRequests    ReturnRequest[]
+  bankAccounts      CustomerBankAccount[]
 
   @@map("customers")
 }
@@ -219,6 +220,37 @@ model City {
   @@unique([provinceId, name])
   @@unique([provinceId, slug])
   @@map("cities")
+}
+
+enum BankAccountStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  REJECTED
+
+  @@map("bank_account_status")
+}
+
+model CustomerBankAccount {
+  id            String            @id @default(uuid()) @db.Uuid
+  customerId    String            @map("customer_id") @db.Uuid
+  bankName      String?           @map("bank_name") @db.VarChar(100)
+  accountHolder String            @map("account_holder") @db.VarChar(200)
+  ibanEncrypted String            @map("iban_encrypted") @db.Text
+  ibanHash      String            @map("iban_hash") @db.VarChar(64)
+  lastFour      String            @map("last_four") @db.VarChar(4)
+  status        BankAccountStatus @default(PENDING_VERIFICATION)
+  isDefault     Boolean           @default(false) @map("is_default")
+  verifiedAt    DateTime?         @map("verified_at") @db.Timestamptz(6)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt     DateTime?         @map("deleted_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  refunds  Refund[]
+
+  //@@unique([customerId, ibanHash])
+  @@index([customerId, status])
+  @@map("customer_bank_accounts")
 }
 
 model CustomerAddress {
@@ -591,6 +623,7 @@ enum OrderStatus {
 
   @@map("order_status")
 }
+
 enum OrderSource {
   CUSTOMER
   ADMIN
@@ -598,6 +631,7 @@ enum OrderSource {
 
   @@map("order_source")
 }
+
 enum FulfillmentType {
   SHIP
   PICKUP
@@ -632,16 +666,16 @@ model Order {
   updatedAt               DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
   paymentDeadlineAt       DateTime?       @map("payment_deadline_at") @db.Timestamptz(6)
 
-  customer        Customer?            @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  createdByAdmin  AdminUser?           @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
-  coupon          Coupon?              @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  
-  items             OrderItem[]
-  orderHistory      OrderStatusHistory[]
-  payment           Payment?
-  shipments         Shipment[]
-  couponRedemption  CouponRedemption?
-  returnRequests    ReturnRequest[]
+  customer       Customer?  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  createdByAdmin AdminUser? @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
+  coupon         Coupon?    @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  items            OrderItem[]
+  orderHistory     OrderStatusHistory[]
+  payment          Payment?
+  shipments        Shipment[]
+  couponRedemption CouponRedemption?
+  returnRequests   ReturnRequest[]
 
   @@index([status, paymentDeadlineAt])
   @@index([customerId, status, createdAt])
@@ -652,18 +686,18 @@ model Order {
 }
 
 model OrderItem {
-  id                        String  @id @default(uuid()) @db.Uuid
-  orderId                   String  @map("order_id") @db.Uuid
-  variantId                 String  @map("variant_id") @db.Uuid
-  productName               String  @map("product_name") @db.VarChar(255)
-  variantTitle              String  @map("variant_title") @db.VarChar(150)
-  sku                       String  @db.VarChar(100)
-  unitPriceRial             BigInt  @map("unit_price_rial") @db.BigInt
-  quantity                  Int     @db.Integer
-  discountAmountRial        BigInt  @map("discount_amount_rial") @db.BigInt
-  couponDiscountAmountRial  BigInt  @default(0) @map("coupon_discount_amount_rial") @db.BigInt
-  specialOfferId            String? @map("special_offer_id") @db.Uuid
-  totalPriceRial            BigInt  @map("total_price_rial") @db.BigInt
+  id                       String  @id @default(uuid()) @db.Uuid
+  orderId                  String  @map("order_id") @db.Uuid
+  variantId                String  @map("variant_id") @db.Uuid
+  productName              String  @map("product_name") @db.VarChar(255)
+  variantTitle             String  @map("variant_title") @db.VarChar(150)
+  sku                      String  @db.VarChar(100)
+  unitPriceRial            BigInt  @map("unit_price_rial") @db.BigInt
+  quantity                 Int     @db.Integer
+  discountAmountRial       BigInt  @map("discount_amount_rial") @db.BigInt
+  couponDiscountAmountRial BigInt  @default(0) @map("coupon_discount_amount_rial") @db.BigInt
+  specialOfferId           String? @map("special_offer_id") @db.Uuid
+  totalPriceRial           BigInt  @map("total_price_rial") @db.BigInt
 
   specialOffer  SpecialOffer?  @relation(fields: [specialOfferId, variantId], references: [id, variantId], onDelete: Restrict)
   orders        Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
@@ -794,28 +828,27 @@ enum PaymentMethod {
 }
 
 model Payment {
-  id                  String        @id @default(uuid()) @db.Uuid
-  orderId             String        @unique @map("order_id") @db.Uuid
-  method              PaymentMethod @default(ONLINE)
-  amountRial          BigInt        @map("amount_rial") @db.BigInt
-  status              PaymentStatus @default(PENDING)
-  referenceCode       String?       @map("reference_code") @db.VarChar(150)
-  cardLastFour        String?       @map("card_last_four") @db.VarChar(4)
-  note                String?       @db.Text
-  recordedByAdminId   String?       @map("recorded_by_admin_id") @db.Uuid
-  confirmedByAdminId  String?       @map("confirmed_by_admin_id") @db.Uuid
-  confirmedAt         DateTime?     @map("confirmed_at") @db.Timestamptz(6)
-  paidAt              DateTime?     @map("paid_at") @db.Timestamptz(6)
-  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                 String        @id @default(uuid()) @db.Uuid
+  orderId            String        @unique @map("order_id") @db.Uuid
+  method             PaymentMethod @default(ONLINE)
+  amountRial         BigInt        @map("amount_rial") @db.BigInt
+  status             PaymentStatus @default(PENDING)
+  referenceCode      String?       @map("reference_code") @db.VarChar(150)
+  cardLastFour       String?       @map("card_last_four") @db.VarChar(4)
+  note               String?       @db.Text
+  recordedByAdminId  String?       @map("recorded_by_admin_id") @db.Uuid
+  confirmedByAdminId String?       @map("confirmed_by_admin_id") @db.Uuid
+  confirmedAt        DateTime?     @map("confirmed_at") @db.Timestamptz(6)
+  paidAt             DateTime?     @map("paid_at") @db.Timestamptz(6)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  orders            Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  recordedByAdmin   AdminUser?  @relation("PaymentRecordedBy", fields: [recordedByAdminId], references: [id], onDelete: Restrict)
-  confirmedByAdmin  AdminUser?  @relation("PaymentConfirmedBy", fields: [confirmedByAdminId], references: [id], onDelete: Restrict)
-  
-  paymentAttempts   PaymentAttempt[]
-  refunds           Refund[]
+  orders           Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  recordedByAdmin  AdminUser? @relation("PaymentRecordedBy", fields: [recordedByAdminId], references: [id], onDelete: Restrict)
+  confirmedByAdmin AdminUser? @relation("PaymentConfirmedBy", fields: [confirmedByAdminId], references: [id], onDelete: Restrict)
 
+  paymentAttempts PaymentAttempt[]
+  refunds         Refund[]
 
   @@unique([id, orderId])
   @@index([status, createdAt])
@@ -834,28 +867,27 @@ enum PaymentAttemptStatus {
 }
 
 model PaymentAttempt {
-  id                    String                @id @default(uuid()) @db.Uuid
-  paymentId             String                @map("payment_id") @db.Uuid
-  paymentUrl            String?               @map("payment_url") @db.Text
-  orderId               String                @map("order_id") @db.Uuid
-  providerId            String                @map("provider_id") @db.Uuid
-  providerTransactionId String?               @map("provider_transaction_id") @db.VarChar(150)
-  authority             String?               @db.VarChar(150)
-  amountRial            BigInt                @map("amount_rial") @db.BigInt
-  status                PaymentAttemptStatus  @default(PENDING)
-  failureCode           String?               @map("failure_code") @db.VarChar(100)
-  failureMessage        String?               @map("failure_message") @db.Text
-  idempotencyKey        String                @unique @map("idempotency_key") @db.VarChar(100)
-  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
-  expiresAt             DateTime?             @map("expires_at") @db.Timestamptz(6)
-  initiatedAt           DateTime?             @map("initiated_at") @db.Timestamptz(6)
-  completedAt           DateTime?             @map("completed_at") @db.Timestamptz(6)
+  id                    String               @id @default(uuid()) @db.Uuid
+  paymentId             String               @map("payment_id") @db.Uuid
+  paymentUrl            String?              @map("payment_url") @db.Text
+  orderId               String               @map("order_id") @db.Uuid
+  providerId            String               @map("provider_id") @db.Uuid
+  providerTransactionId String?              @map("provider_transaction_id") @db.VarChar(150)
+  authority             String?              @db.VarChar(150)
+  amountRial            BigInt               @map("amount_rial") @db.BigInt
+  status                PaymentAttemptStatus @default(PENDING)
+  failureCode           String?              @map("failure_code") @db.VarChar(100)
+  failureMessage        String?              @map("failure_message") @db.Text
+  idempotencyKey        String               @unique @map("idempotency_key") @db.VarChar(100)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt             DateTime?            @map("expires_at") @db.Timestamptz(6)
+  initiatedAt           DateTime?            @map("initiated_at") @db.Timestamptz(6)
+  completedAt           DateTime?            @map("completed_at") @db.Timestamptz(6)
 
   refunds         Refund[]
   payment         Payment         @relation(fields: [paymentId, orderId], references: [id, orderId], onDelete: Restrict)
   paymentProvider PaymentProvider @relation(fields: [providerId], references: [id], onDelete: Restrict)
-
 
   @@unique([providerId, authority])
   @@unique([providerId, providerTransactionId])
@@ -898,35 +930,75 @@ enum RefundStatus {
   PROCESSING
   SUCCEEDED
   FAILED
+  REQUIRES_REVIEW
 
   @@map("refund_status")
 }
 
-model Refund {
-  id               String       @id @default(uuid()) @db.Uuid
-  paymentId        String       @map("payment_id") @db.Uuid
-  orderId          String       @map("order_id") @db.Uuid
-  paymentAttemptId String?       @map("payment_attempt_id") @db.Uuid
-  returnRequestId  String?       @map("return_request_id") @db.Uuid
-  amountRial       BigInt       @map("amount_rial") @db.BigInt
-  reason           String       @db.Text
-  status           RefundStatus @default(PENDING)
-  transactionId    String?      @map("transaction_id") @db.VarChar(150)
-  createdByAdminId String?      @map("created_by_admin_id") @db.Uuid
-  processedByAdminId String?    @map("processed_by_admin_id") @db.Uuid
-  processedAt      DateTime?    @map("processed_at") @db.Timestamptz(6)
-  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+enum RefundMethod {
+  GATEWAY
+  BANK_TRANSFER
 
-  payment           Payment         @relation(fields: [paymentId, orderId], references: [id, orderId], onDelete: Restrict)
-  paymentAttempt    PaymentAttempt? @relation(fields: [paymentAttemptId, paymentId, orderId], references: [id, paymentId, orderId], onDelete: Restrict)
-  returnRequest     ReturnRequest?  @relation(fields: [returnRequestId, orderId], references: [id, orderId], onDelete: Restrict)
-  createdByAdmin    AdminUser?      @relation("RefundCreatedBy", fields: [createdByAdminId], references: [id], onDelete: Restrict)
-  processedByAdmin  AdminUser?      @relation("RefundProcessedBy", fields: [processedByAdminId], references: [id], onDelete: Restrict)
+  @@map("refund_method")
+}
+
+model Refund {
+  id                        String       @id @default(uuid()) @db.Uuid
+  paymentId                 String       @map("payment_id") @db.Uuid
+  orderId                   String       @map("order_id") @db.Uuid
+  paymentAttemptId          String?      @map("payment_attempt_id") @db.Uuid
+  returnRequestId           String?      @map("return_request_id") @db.Uuid
+  amountRial                BigInt       @map("amount_rial") @db.BigInt
+  reason                    String       @db.Text
+  status                    RefundStatus @default(PENDING)
+  method                    RefundMethod
+  transactionId             String?      @map("transaction_id") @db.VarChar(150)
+  gatewayRefundId           String?      @map("gateway_refund_id") @db.VarChar(150)
+  bankTransferReference     String?      @map("bank_transfer_reference") @db.VarChar(150)
+  // Provider / bank transaction references
+  createdByAdminId          String?      @map("created_by_admin_id") @db.Uuid
+  processedByAdminId        String?      @map("processed_by_admin_id") @db.Uuid
+  // Bank transfer destination snapshot
+  bankAccountId             String?      @map("bank_account_id") @db.Uuid
+  bankIbanSnapshot          String?      @map("bank_iban_snapshot") @db.Text
+  bankAccountHolderSnapshot String?      @map("bank_account_holder_snapshot") @db.VarChar(200)
+  // Failure details
+  failureCode               String?      @map("failure_code") @db.VarChar(100)
+  failureMessage            String?      @map("failure_message") @db.Text
+
+  initiatedAt DateTime? @map("initiated_at") @db.Timestamptz(6)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  payment          Payment              @relation(fields: [paymentId, orderId], references: [id, orderId], onDelete: Restrict)
+  paymentAttempt   PaymentAttempt?      @relation(fields: [paymentAttemptId, paymentId, orderId], references: [id, paymentId, orderId], onDelete: Restrict)
+  returnRequest    ReturnRequest?       @relation(fields: [returnRequestId, orderId], references: [id, orderId], onDelete: Restrict)
+  bankAccount      CustomerBankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  createdByAdmin   AdminUser?           @relation("RefundCreatedBy", fields: [createdByAdminId], references: [id], onDelete: Restrict)
+  processedByAdmin AdminUser?           @relation("RefundProcessedBy", fields: [processedByAdminId], references: [id], onDelete: Restrict)
 
   @@index([paymentId, orderId])
   @@index([paymentAttemptId, paymentId, orderId])
   @@index([returnRequestId, orderId])
+  @@index([bankAccountId])
+  @@index([status, createdAt])
   @@map("refunds")
+}
+
+model ReturnRequestAttachment {
+  id              String   @id @default(uuid()) @db.Uuid
+  returnRequestId String   @map("return_request_id") @db.Uuid
+  fileUrl         String   @map("file_url") @db.Text
+  fileName        String   @map("file_name") @db.VarChar(255)
+  mimeType        String   @map("mime_type") @db.VarChar(100)
+  fileSizeBytes   BigInt   @map("file_size_bytes") @db.BigInt
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  returnRequest ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Restrict)
+
+  @@index([returnRequestId, createdAt])
+  @@map("return_request_attachments")
 }
 
 //09.Shipping
@@ -987,22 +1059,22 @@ enum SpecialOfferDiscountType {
 }
 
 model SpecialOffer {
-  id                 String                  @id @default(uuid()) @db.Uuid
-  variantId          String                  @map("variant_id") @db.Uuid
-  title              String                  @db.VarChar(150)
-  discountType       SpecialOfferDiscountType @map("discount_type")
-  discountPercent    Decimal?                @map("discount_percent") @db.Decimal(5, 2)
-  discountAmountRial BigInt?                 @map("discount_amount_rial") @db.BigInt
-  maxQuantityPerOrder    Int @map("max_quantity_per_order")
-  maxQuantityPerCustomer Int @map("max_quantity_per_customer")
-  startsAt           DateTime @map("starts_at") @db.Timestamptz(6)
-  endsAt             DateTime @map("ends_at") @db.Timestamptz(6)
-  isActive           Boolean  @default(false) @map("is_active")
-  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                     String                   @id @default(uuid()) @db.Uuid
+  variantId              String                   @map("variant_id") @db.Uuid
+  title                  String                   @db.VarChar(150)
+  discountType           SpecialOfferDiscountType @map("discount_type")
+  discountPercent        Decimal?                 @map("discount_percent") @db.Decimal(5, 2)
+  discountAmountRial     BigInt?                  @map("discount_amount_rial") @db.BigInt
+  maxQuantityPerOrder    Int                      @map("max_quantity_per_order")
+  maxQuantityPerCustomer Int                      @map("max_quantity_per_customer")
+  startsAt               DateTime                 @map("starts_at") @db.Timestamptz(6)
+  endsAt                 DateTime                 @map("ends_at") @db.Timestamptz(6)
+  isActive               Boolean                  @default(false) @map("is_active")
+  createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  variant            ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
-  orderItems         OrderItem[]
+  variant    ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
 
   @@unique([id, variantId])
   @@index([variantId, isActive, startsAt, endsAt])
@@ -1017,38 +1089,38 @@ enum CouponType {
 }
 
 model Coupon {
-  id                        String      @id @default(uuid()) @db.Uuid
-  code                      String      @unique @db.VarChar(50)
-  discountType              CouponType  @map("discount_type")
-  discountPercent           Decimal?    @map("discount_percent") @db.Decimal(5, 2)
-  discountAmountRial        BigInt?     @map("discount_amount_rial") @db.BigInt
-  minimumEligibleAmountRial BigInt      @map("minimum_eligible_amount_rial") @db.BigInt
-  maximumDiscountRial       BigInt?     @map("maximum_discount_rial") @db.BigInt
-  usageLimit                Int?        @map("usage_limit")
-  usagePerCustomer          Int         @map("usage_per_customer")
-  isActive                  Boolean     @default(false) @map("is_active")
-  startsAt                  DateTime    @map("starts_at") @db.Timestamptz(6)
-  expiresAt                 DateTime    @map("expires_at") @db.Timestamptz(6)
-  createdAt                 DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  id                        String     @id @default(uuid()) @db.Uuid
+  code                      String     @unique @db.VarChar(50)
+  discountType              CouponType @map("discount_type")
+  discountPercent           Decimal?   @map("discount_percent") @db.Decimal(5, 2)
+  discountAmountRial        BigInt?    @map("discount_amount_rial") @db.BigInt
+  minimumEligibleAmountRial BigInt     @map("minimum_eligible_amount_rial") @db.BigInt
+  maximumDiscountRial       BigInt?    @map("maximum_discount_rial") @db.BigInt
+  usageLimit                Int?       @map("usage_limit")
+  usagePerCustomer          Int        @map("usage_per_customer")
+  isActive                  Boolean    @default(false) @map("is_active")
+  startsAt                  DateTime   @map("starts_at") @db.Timestamptz(6)
+  expiresAt                 DateTime   @map("expires_at") @db.Timestamptz(6)
+  createdAt                 DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  orders                 Order[]
-  redemptions            CouponRedemption[]
+  orders      Order[]
+  redemptions CouponRedemption[]
 
   @@map("coupons")
 }
 
 model CouponRedemption {
-  id                      String      @id @default(uuid()) @db.Uuid
-  couponId                String      @map("coupon_id") @db.Uuid
-  customerId              String?     @map("customer_id") @db.Uuid
-  orderId                 String      @unique @map("order_id") @db.Uuid
-  discountAmountRial      BigInt      @map("discount_amount_rial") @db.BigInt
-  eligibleSubtotalRial    BigInt      @map("eligible_subtotal_rial") @db.BigInt
-  couponCodeSnapshot      String      @map("coupon_code_snapshot") @db.VarChar(50)
-  discountTypeSnapshot    CouponType  @map("discount_type_snapshot")
-  discountPercentSnapshot Decimal?    @map("discount_percent_snapshot") @db.Decimal(5, 2)
-  discountAmountSnapshot  BigInt?     @map("discount_amount_snapshot") @db.BigInt
-  redeemedAt              DateTime    @map("redeemed_at") @db.Timestamptz(6)
+  id                      String     @id @default(uuid()) @db.Uuid
+  couponId                String     @map("coupon_id") @db.Uuid
+  customerId              String?    @map("customer_id") @db.Uuid
+  orderId                 String     @unique @map("order_id") @db.Uuid
+  discountAmountRial      BigInt     @map("discount_amount_rial") @db.BigInt
+  eligibleSubtotalRial    BigInt     @map("eligible_subtotal_rial") @db.BigInt
+  couponCodeSnapshot      String     @map("coupon_code_snapshot") @db.VarChar(50)
+  discountTypeSnapshot    CouponType @map("discount_type_snapshot")
+  discountPercentSnapshot Decimal?   @map("discount_percent_snapshot") @db.Decimal(5, 2)
+  discountAmountSnapshot  BigInt?    @map("discount_amount_snapshot") @db.BigInt
+  redeemedAt              DateTime   @map("redeemed_at") @db.Timestamptz(6)
 
   coupons   Coupon    @relation(fields: [couponId], references: [id], onDelete: Restrict)
   customers Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -1109,20 +1181,20 @@ model AuditLog {
 
 //13.Store Settings 
 model StoreSetting {
-  id                          String    @id @default(uuid()) @db.Uuid
-  key                         String    @unique @default("default") @db.VarChar(20)
-  storeName                   String    @map("store_name") @db.VarChar(200)
-  timezone                    String    @db.VarChar(50)
-  taxEnabled                  Boolean   @map("tax_enabled") @db.Boolean
-  defaultTaxRate              Decimal   @map("default_tax_rate") @db.Decimal(5, 2)
-  lowStockThreshold           Int       @map("low_stock_threshold") @db.Integer
-  paymentDeadlineMinutes      Int       @default(15) @map("payment_deadline_minutes") @db.Integer
-  maxUnpaidOrdersPerCustomer  Int       @default(3) @map("max_unpaid_orders_per_customer") @db.Integer
-  supportContactNumber        String    @map("support_contact_number") @db.VarChar(16)
-  storeEmail                  String    @map("store_email") @db.VarChar(255)
-  storeAddress                String    @map("store_address") @db.Text
-  createdAt                   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                         String   @id @default(uuid()) @db.Uuid
+  key                        String   @unique @default("default") @db.VarChar(20)
+  storeName                  String   @map("store_name") @db.VarChar(200)
+  timezone                   String   @db.VarChar(50)
+  taxEnabled                 Boolean  @map("tax_enabled") @db.Boolean
+  defaultTaxRate             Decimal  @map("default_tax_rate") @db.Decimal(5, 2)
+  lowStockThreshold          Int      @map("low_stock_threshold") @db.Integer
+  paymentDeadlineMinutes     Int      @default(15) @map("payment_deadline_minutes") @db.Integer
+  maxUnpaidOrdersPerCustomer Int      @default(3) @map("max_unpaid_orders_per_customer") @db.Integer
+  supportContactNumber       String   @map("support_contact_number") @db.VarChar(16)
+  storeEmail                 String   @map("store_email") @db.VarChar(255)
+  storeAddress               String   @map("store_address") @db.Text
+  createdAt                  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("store_settings")
 }
@@ -1171,10 +1243,11 @@ model ReturnRequest {
   updatedAt    DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   refunds         Refund[]
-  orders          Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  customers       Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  orders          Order                     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customers       Customer                  @relation(fields: [customerId], references: [id], onDelete: Restrict)
   returnItems     ReturnItem[]
   returnShipments ReturnShipment[]
+  attachments     ReturnRequestAttachment[]
 
   @@unique([id, orderId])
   @@index([customerId, createdAt])

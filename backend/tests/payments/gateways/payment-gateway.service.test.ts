@@ -411,7 +411,7 @@ describe("Payment Gateway Service", () => {
       });
     });
 
-    it("should reject an attempt that has already been started", async () => {
+    it("should reject an initiated attempt when its gateway response is not available", async () => {
       const gateway = createGateway();
       const registry = createRegistry(gateway);
 
@@ -425,7 +425,7 @@ describe("Payment Gateway Service", () => {
       await expect(
         startOnlinePayment(validInput, registry),
       ).rejects.toMatchObject({
-        code: "PAYMENT_ATTEMPT_ALREADY_STARTED",
+        code: "PAYMENT_ATTEMPT_RESPONSE_NOT_AVAILABLE",
         statusCode: 409,
       });
 
@@ -478,11 +478,12 @@ describe("Payment Gateway Service", () => {
             id: attempt.id,
             status: PaymentAttemptStatus.PENDING,
           },
-          data: {
+          data: expect.objectContaining({
             status: PaymentAttemptStatus.INITIATED,
+            initiatedAt: expect.any(Date),
             failureCode: null,
             failureMessage: null,
-          },
+          }),
         },
       );
     });
@@ -567,6 +568,8 @@ describe("Payment Gateway Service", () => {
           },
           data: {
             authority: gatewayResponse.authority,
+            paymentUrl: gatewayResponse.paymentUrl,
+            expiresAt: null,
           },
         },
       );
@@ -629,9 +632,11 @@ describe("Payment Gateway Service", () => {
       expect(mockedPrisma.paymentAttempt.updateMany).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
-          data: {
+          data: expect.objectContaining({
             authority: "authority-123",
-          },
+            paymentUrl: gatewayResponse.paymentUrl,
+            expiresAt: null,
+          }),
         }),
       );
     });
@@ -680,6 +685,7 @@ describe("Payment Gateway Service", () => {
             failureCode: "GATEWAY_PAYMENT_REQUEST_FAILED",
             failureMessage:
               "The payment gateway could not create a payment request.",
+            completedAt: expect.any(Date),
           },
         },
       );

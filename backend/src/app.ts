@@ -17,6 +17,7 @@ import inventoryMovementRoutes from "./routes/inventory-movement.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import { createPaymentCallbackRouter,} from "./routes/payment-callback.routes.js";
 import { paymentGatewayRegistry, } from "./payments/gateways/payment-gateway.registry-instance.js";
+import refundRoutes from "./routes/refund.routes.js";
 
 
 import {
@@ -74,6 +75,7 @@ app.use("/api/inventory", inventoryRoutes);
 app.use("/api/inventory-movements", inventoryMovementRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/payment-callbacks", createPaymentCallbackRouter(paymentGatewayRegistry),);
+app.use("/api/refunds", refundRoutes);
 
 
 app.get("/", (_req, res) => {

@@ -981,3 +981,95 @@ CHECK (
     "payment_deadline_minutes" > 0
     AND "max_unpaid_orders_per_customer" > 0
 );
+-- =========================================================
+-- Start of Refund Management custom constraints
+-- =========================================================
+
+-- Only one default account per customer.
+CREATE UNIQUE INDEX
+"customer_bank_accounts_one_default_per_customer"
+ON "customer_bank_accounts" ("customer_id")
+WHERE "is_default" = TRUE
+  AND "deleted_at" IS NULL;
+
+-- The default account must be verified
+ALTER TABLE "customer_bank_accounts"
+ADD CONSTRAINT "customer_bank_accounts_default_verified_check"
+CHECK (
+    NOT "is_default"
+    OR "status" = 'VERIFIED'
+);
+-- Check Account Verification Status
+ALTER TABLE "customer_bank_accounts"
+ADD CONSTRAINT "customer_bank_accounts_verification_check"
+CHECK (
+    (
+        "status" = 'VERIFIED'
+        AND "verified_at" IS NOT NULL
+    )
+    OR
+    (
+        "status" <> 'VERIFIED'
+        AND "verified_at" IS NULL
+    )
+);
+
+-- Unique IBANs only for active (non-deleted) accounts
+CREATE UNIQUE INDEX "customer_bank_accounts_active_iban_unique"
+ON "customer_bank_accounts" ("customer_id", "iban_hash")
+WHERE "deleted_at" IS NULL;
+
+-- Refund Method Limitations
+ALTER TABLE "refunds"
+ADD CONSTRAINT "refunds_method_destination_check"
+CHECK (
+    "method" IS NULL
+
+    OR (
+        "method" = 'GATEWAY'
+        AND "bank_account_id" IS NULL
+        AND "bank_iban_snapshot" IS NULL
+        AND "bank_account_holder_snapshot" IS NULL
+        AND "bank_transfer_reference" IS NULL
+    )
+
+    OR (
+        "method" = 'BANK_TRANSFER'
+        AND "bank_account_id" IS NOT NULL
+        AND "bank_iban_snapshot" IS NOT NULL
+        AND "bank_account_holder_snapshot" IS NOT NULL
+        AND "gateway_refund_id" IS NULL
+    )
+);
+-- A successful refund via the gateway must include a refund ID
+ALTER TABLE "refunds"
+ADD CONSTRAINT "refunds_gateway_reference_check"
+CHECK (
+    "status" <> 'SUCCEEDED'
+    OR "method" <> 'GATEWAY'
+    OR "gateway_refund_id" IS NOT NULL
+);
+-- In the case of a successful refund of the BANK_TRANSFER type, the bank transfer tracking ID must be recorded.
+ALTER TABLE "refunds"
+ADD CONSTRAINT "refunds_bank_transfer_reference_check"
+CHECK (
+    "status" <> 'SUCCEEDED'
+    OR "method" <> 'BANK_TRANSFER'
+    OR "bank_transfer_reference" IS NOT NULL
+);
+
+-- ALTER TABLE "refunds"
+ADD CONSTRAINT "refunds_gateway_payment_attempt_check"
+CHECK (
+    "method" <> 'GATEWAY'
+    OR "payment_attempt_id" IS NOT NULL
+);
+
+ALTER TABLE "return_request_attachments"
+ADD CONSTRAINT "return_request_attachments_file_size_check"
+CHECK ("file_size_bytes" > 0);
+
+
+-- =========================================================
+-- End of Refund Management custom constraints
+-- =========================================================

@@ -81,7 +81,7 @@ const order = {
   id: "order-1",
   orderNumber: "ORD-2026-0001",
   status: OrderStatus.PENDING,
-  paymentDeadlineAt: new Date("2026-12-01T12:00:00.000Z"),
+  paymentDeadlineAt: new Date("2099-12-31T23:59:59.999Z"),
 };
 
 const payment = {
