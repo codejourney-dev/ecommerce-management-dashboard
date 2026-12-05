@@ -36,17 +36,20 @@ model AdminUser {
   updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt       DateTime?   @map("deleted_at") @db.Timestamptz(6)
 
-  adminUserRoles     AdminUserRole[]
-  otpChallenges      AdminOtpChallenge[]
-  sessions           AdminSession[]
-  auditLogs          AuditLog[]
-  orderHistory       OrderStatusHistory[]
-  inventoryMovements InventoryMovement[]
-  createdOrders      Order[]
-  recordedPayments   Payment[]            @relation("PaymentRecordedBy")
-  confirmedPayments  Payment[]            @relation("PaymentConfirmedBy")
-  createdRefunds     Refund[]             @relation("RefundCreatedBy")
-  processedRefunds   Refund[]             @relation("RefundProcessedBy")
+  adminUserRoles          AdminUserRole[]
+  otpChallenges           AdminOtpChallenge[]
+  sessions                AdminSession[]
+  auditLogs               AuditLog[]
+  orderHistory            OrderStatusHistory[]
+  inventoryMovements      InventoryMovement[]
+  createdOrders           Order[]
+  confirmedAllocations    OrderItemWarehouseAllocation[]
+  allocationHistory       OrderAllocationHistory[]
+  generatedOrderDocuments OrderDocument[]
+  recordedPayments        Payment[]                      @relation("PaymentRecordedBy")
+  confirmedPayments       Payment[]                      @relation("PaymentConfirmedBy")
+  createdRefunds          Refund[]                       @relation("RefundCreatedBy")
+  processedRefunds        Refund[]                       @relation("RefundProcessedBy")
 
   @@map("admin_users")
 }
@@ -383,23 +386,30 @@ enum ProductDiscountType {
 }
 
 model ProductVariant {
-  id                 String               @id @default(uuid()) @db.Uuid
-  productId          String               @map("product_id") @db.Uuid
-  sku                String               @unique @db.VarChar(100)
-  title              String               @db.VarChar(150)
-  priceRial          BigInt               @map("price_rial") @db.BigInt
-  compareAtPriceRial BigInt?              @map("compare_at_price_rial") @db.BigInt
-  costPriceRial      BigInt?              @map("cost_price_rial") @db.BigInt
+  id                 String  @id @default(uuid()) @db.Uuid
+  productId          String  @map("product_id") @db.Uuid
+  sku                String  @unique @db.VarChar(100)
+  title              String  @db.VarChar(150)
+  priceRial          BigInt  @map("price_rial") @db.BigInt
+  compareAtPriceRial BigInt? @map("compare_at_price_rial") @db.BigInt
+  costPriceRial      BigInt? @map("cost_price_rial") @db.BigInt
+
+  minOrderQuantity        Int  @default(1) @map("min_order_quantity") @db.Integer
+  maxOrderQuantity        Int? @map("max_order_quantity") @db.Integer
+  maxQuantityPerCustomer  Int? @map("max_quantity_per_customer") @db.Integer
+  purchaseLimitPeriodDays Int? @map("purchase_limit_period_days") @db.Integer
+
   discountType       ProductDiscountType? @map("discount_type")
   discountPercent    Decimal?             @map("discount_percent") @db.Decimal(5, 2)
   discountAmountRial BigInt?              @map("discount_amount_rial") @db.BigInt
   discountStartsAt   DateTime?            @map("discount_starts_at") @db.Timestamptz(6)
   discountEndsAt     DateTime?            @map("discount_ends_at") @db.Timestamptz(6)
   isDiscountActive   Boolean              @default(false) @map("is_discount_active")
-  barcode            String?              @unique @db.VarChar(100)
-  isActive           Boolean              @default(true) @map("is_active") @db.Boolean
-  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  barcode   String?  @unique @db.VarChar(100)
+  isActive  Boolean  @default(true) @map("is_active") @db.Boolean
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   product            Product                 @relation(fields: [productId], references: [id], onDelete: Restrict)
   images             ProductImage[]
@@ -616,6 +626,7 @@ enum OrderStatus {
   PENDING
   CONFIRMED
   PROCESSING
+  REQUIRES_REVIEW
   SHIPPED
   DELIVERED
   CANCELLED
@@ -640,46 +651,62 @@ enum FulfillmentType {
   @@map("fulfillment_type")
 }
 
+enum OrderFulfillmentStatus {
+  NOT_ALLOCATED
+  ALLOCATED
+  CONFIRMED
+  PICKING
+  READY
+  COMPLETED
+  CANCELLED
+
+  @@map("order_fulfillment_status")
+}
+
 model Order {
-  id                      String          @id @default(uuid()) @db.Uuid
-  orderNumber             String          @unique @map("order_number") @db.VarChar(30)
-  source                  OrderSource     @default(CUSTOMER)
-  fulfillmentType         FulfillmentType @default(SHIP) @map("fulfillment_type")
-  customerId              String?         @map("customer_id") @db.Uuid
-  createdByAdminId        String?         @map("created_by_admin_id") @db.Uuid
-  guestCustomerName       String?         @map("guest_customer_name") @db.VarChar(200)
-  guestCustomerPhone      String?         @map("guest_customer_phone") @db.VarChar(16)
-  status                  OrderStatus     @default(PENDING)
-  subtotalRial            BigInt          @map("subtotal_rial") @db.BigInt
-  discountTotalRial       BigInt          @map("discount_total_rial") @db.BigInt
-  itemDiscountTotalRial   BigInt          @default(0) @map("item_discount_total_rial") @db.BigInt
-  couponDiscountRial      BigInt          @default(0) @map("coupon_discount_rial") @db.BigInt
-  shippingCostRial        BigInt          @map("shipping_cost_rial") @db.BigInt
-  taxTotalRial            BigInt          @map("tax_total_rial") @db.BigInt
-  grandTotalRial          BigInt          @map("grand_total_rial") @db.BigInt
-  couponId                String?         @map("coupon_id") @db.Uuid
-  customerNote            String?         @map("customer_note") @db.Text
-  shippingAddressSnapshot Json?           @map("shipping_address_snapshot") @db.JsonB
-  billingAddressSnapshot  Json?           @map("billing_address_snapshot") @db.JsonB
-  placedAt                DateTime        @map("placed_at") @db.Timestamptz(6)
-  createdAt               DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt               DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
-  paymentDeadlineAt       DateTime?       @map("payment_deadline_at") @db.Timestamptz(6)
+  id                      String                 @id @default(uuid()) @db.Uuid
+  orderNumber             String                 @unique @map("order_number") @db.VarChar(30)
+  source                  OrderSource            @default(CUSTOMER)
+  fulfillmentType         FulfillmentType        @default(SHIP) @map("fulfillment_type")
+  customerId              String?                @map("customer_id") @db.Uuid
+  createdByAdminId        String?                @map("created_by_admin_id") @db.Uuid
+  guestCustomerName       String?                @map("guest_customer_name") @db.VarChar(200)
+  guestCustomerPhone      String?                @map("guest_customer_phone") @db.VarChar(16)
+  status                  OrderStatus            @default(PENDING)
+  fulfillmentStatus       OrderFulfillmentStatus @default(NOT_ALLOCATED) @map("fulfillment_status")
+  subtotalRial            BigInt                 @map("subtotal_rial") @db.BigInt
+  discountTotalRial       BigInt                 @map("discount_total_rial") @db.BigInt
+  itemDiscountTotalRial   BigInt                 @default(0) @map("item_discount_total_rial") @db.BigInt
+  couponDiscountRial      BigInt                 @default(0) @map("coupon_discount_rial") @db.BigInt
+  shippingCostRial        BigInt                 @map("shipping_cost_rial") @db.BigInt
+  taxTotalRial            BigInt                 @map("tax_total_rial") @db.BigInt
+  grandTotalRial          BigInt                 @map("grand_total_rial") @db.BigInt
+  couponId                String?                @map("coupon_id") @db.Uuid
+  customerNote            String?                @map("customer_note") @db.Text
+  shippingAddressSnapshot Json?                  @map("shipping_address_snapshot") @db.JsonB
+  billingAddressSnapshot  Json?                  @map("billing_address_snapshot") @db.JsonB
+  placedAt                DateTime               @map("placed_at") @db.Timestamptz(6)
+  createdAt               DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  paymentDeadlineAt       DateTime               @map("payment_deadline_at") @db.Timestamptz(6)
 
   customer       Customer?  @relation(fields: [customerId], references: [id], onDelete: Restrict)
   createdByAdmin AdminUser? @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
   coupon         Coupon?    @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
-  items            OrderItem[]
-  orderHistory     OrderStatusHistory[]
-  payment          Payment?
-  shipments        Shipment[]
-  couponRedemption CouponRedemption?
-  returnRequests   ReturnRequest[]
+  items              OrderItem[]
+  orderHistory       OrderStatusHistory[]
+  payment            Payment?
+  shipments          Shipment[]
+  couponRedemption   CouponRedemption?
+  returnRequests     ReturnRequest[]
+  inventoryMovements InventoryMovement[]
+  allocationHistory  OrderAllocationHistory[]
+  documents          OrderDocument[]
 
   @@index([status, paymentDeadlineAt])
   @@index([customerId, status, createdAt])
-  @@index([customerId, createdAt])
+  @@index([customerId, createdAt, status], map: "orders_customer_created_status_idx")
   @@index([createdByAdminId, createdAt])
   @@index([couponId])
   @@map("orders")
@@ -699,16 +726,19 @@ model OrderItem {
   specialOfferId           String? @map("special_offer_id") @db.Uuid
   totalPriceRial           BigInt  @map("total_price_rial") @db.BigInt
 
-  specialOffer  SpecialOffer?  @relation(fields: [specialOfferId, variantId], references: [id, variantId], onDelete: Restrict)
-  orders        Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  variants      ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
-  shipmentItems ShipmentItem[]
-  reviews       Review[]
-  returnItems   ReturnItem[]
+  specialOffer         SpecialOffer?                  @relation(fields: [specialOfferId, variantId], references: [id, variantId], onDelete: Restrict)
+  orders               Order                          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  variants             ProductVariant                 @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  shipmentItems        ShipmentItem[]
+  reviews              Review[]
+  returnItems          ReturnItem[]
+  warehouseAllocations OrderItemWarehouseAllocation[]
+  allocationHistory    OrderAllocationHistory[]
 
   @@unique([id, orderId])
+  @@unique([id, variantId])
   @@index([orderId])
-  @@index([variantId])
+  @@index([variantId, orderId], map: "order_items_variant_order_idx")
   @@map("order_items")
 }
 
@@ -728,6 +758,98 @@ model OrderStatusHistory {
   @@map("order_status_history")
 }
 
+enum InventoryAllocationStatus {
+  RESERVED
+  CONFIRMED
+  RELEASED
+
+  @@map("inventory_allocation_status")
+}
+
+model OrderItemWarehouseAllocation {
+  id                 String                    @id @default(uuid()) @db.Uuid
+  orderItemId        String                    @map("order_item_id") @db.Uuid
+  variantId          String                    @map("variant_id") @db.Uuid
+  inventoryId        String                    @map("inventory_id") @db.Uuid
+  quantity           Int                       @db.Integer
+  status             InventoryAllocationStatus @default(RESERVED)
+  confirmedByAdminId String?                   @map("confirmed_by_admin_id") @db.Uuid
+  createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  confirmedAt        DateTime?                 @map("confirmed_at") @db.Timestamptz(6)
+  updatedAt          DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  orderItem        OrderItem                @relation(fields: [orderItemId, variantId], references: [id, variantId], onDelete: Restrict)
+  inventory        Inventory                @relation(fields: [inventoryId, variantId], references: [id, variantId], onDelete: Restrict)
+  confirmedByAdmin AdminUser?               @relation(fields: [confirmedByAdminId], references: [id], onDelete: Restrict)
+  history          OrderAllocationHistory[]
+
+  @@unique([orderItemId, inventoryId])
+  @@unique([id, orderItemId])
+  @@index([orderItemId, status])
+  @@index([inventoryId, status])
+  @@index([variantId, status])
+  @@map("order_item_warehouse_allocations")
+}
+
+enum OrderAllocationAction {
+  SYSTEM_PROPOSED
+  ADMIN_UPDATED
+  ADMIN_CONFIRMED
+  ADMIN_REOPENED
+  SYSTEM_RELEASED
+
+  @@map("order_allocation_action")
+}
+
+model OrderAllocationHistory {
+  id               String                @id @default(uuid()) @db.Uuid
+  orderId          String                @map("order_id") @db.Uuid
+  orderItemId      String                @map("order_item_id") @db.Uuid
+  allocationId     String?               @map("allocation_id") @db.Uuid
+  action           OrderAllocationAction
+  previousData     Json?                 @map("previous_data") @db.JsonB
+  newData          Json?                 @map("new_data") @db.JsonB
+  note             String?               @db.Text
+  changedByAdminId String?               @map("changed_by_admin_id") @db.Uuid
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order      Order                         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderItem  OrderItem                     @relation(fields: [orderItemId, orderId], references: [id, orderId], onDelete: Restrict)
+  allocation OrderItemWarehouseAllocation? @relation(fields: [allocationId, orderItemId], references: [id, orderItemId], onDelete: Restrict)
+  changedBy  AdminUser?                    @relation(fields: [changedByAdminId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@index([orderItemId, createdAt])
+  @@index([allocationId, createdAt])
+  @@index([changedByAdminId, createdAt])
+  @@map("order_allocation_history")
+}
+
+enum OrderDocumentType {
+  CUSTOMER_RECEIPT
+  FULFILLMENT_PICKING_SLIP
+
+  @@map("order_document_type")
+}
+
+model OrderDocument {
+  id                 String            @id @default(uuid()) @db.Uuid
+  orderId            String            @map("order_id") @db.Uuid
+  documentType       OrderDocumentType @map("document_type")
+  version            Int               @default(1) @db.Integer
+  isCurrent          Boolean           @default(true) @map("is_current") @db.Boolean
+  snapshot           Json              @db.JsonB
+  generatedByAdminId String?           @map("generated_by_admin_id") @db.Uuid
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order       Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  generatedBy AdminUser? @relation(fields: [generatedByAdminId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, documentType, version])
+  @@index([orderId, documentType, isCurrent])
+  @@map("order_documents")
+}
+
 //07.Inventory
 model Warehouse {
   id        String   @id @default(uuid()) @db.Uuid
@@ -737,9 +859,11 @@ model Warehouse {
   isActive  Boolean  @default(true) @map("is_active") @db.Boolean
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  priority           Int                 @default(0) @db.Integer
   inventory          Inventory[]
   inventoryMovements InventoryMovement[]
 
+  @@index([isActive, priority], map: "warehouses_active_priority_idx")
   @@map("warehouses")
 }
 
@@ -752,10 +876,12 @@ model Inventory {
   reorderLevel     Int      @map("reorder_level") @db.Integer
   updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  productVariants ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
-  warehouses      Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  productVariants  ProductVariant                 @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  warehouses       Warehouse                      @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  orderAllocations OrderItemWarehouseAllocation[]
 
   @@unique([variantId, warehouseId])
+  @@unique([id, variantId])
   @@map("inventory")
 }
 
@@ -763,6 +889,7 @@ enum MovementType {
   STOCKIN
   STOCKOUT
   RESERVATION
+  RESERVATION_CONFIRMATION
   RESERVATION_RELEASE
   ADJUSTMENT
   RETURN
@@ -770,23 +897,40 @@ enum MovementType {
   @@map("movement_type")
 }
 
+enum InventoryReferenceType {
+  MANUAL
+  ORDER
+  TRANSFER
+  RETURN
+  PURCHASE_RECEIPT
+  STOCKTAKE
+  INVENTORY_ADJUSTMENT
+  PRODUCTION_ORDER
+
+  @@map("inventory_reference_type")
+}
+
 model InventoryMovement {
-  id            String       @id @default(uuid()) @db.Uuid
-  variantId     String       @map("variant_id") @db.Uuid
-  warehouseId   String       @map("warehouse_id") @db.Uuid
-  movementType  MovementType @default(STOCKIN) @map("movement_type")
-  quantityDelta Int          @map("quantity_delta") @db.Integer
-  referenceType String       @map("reference_type") @db.VarChar(30)
-  referenceId   String?      @map("reference_id") @db.Uuid
-  note          String       @db.Text
-  createdBy     String?      @map("created_by") @db.Uuid
-  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  id            String                 @id @default(uuid()) @db.Uuid
+  variantId     String                 @map("variant_id") @db.Uuid
+  warehouseId   String                 @map("warehouse_id") @db.Uuid
+  orderId       String?                @map("order_id") @db.Uuid
+  movementType  MovementType           @default(STOCKIN) @map("movement_type")
+  quantityDelta Int                    @map("quantity_delta") @db.Integer
+  referenceType InventoryReferenceType @map("reference_type")
+  referenceId   String?                @map("reference_id") @db.Uuid
+  operationKey  String?                @unique @map("operation_key") @db.VarChar(150)
+  note          String                 @db.Text
+  createdBy     String?                @map("created_by") @db.Uuid
+  createdAt     DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
 
   productVariants ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
   warehouses      Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   adminUsers      AdminUser?     @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  order           Order?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@index([variantId, warehouseId, createdAt])
+  @@index([orderId])
   @@map("inventory_movements")
 }
 

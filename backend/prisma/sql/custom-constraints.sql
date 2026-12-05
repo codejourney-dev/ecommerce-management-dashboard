@@ -1058,7 +1058,7 @@ CHECK (
     OR "bank_transfer_reference" IS NOT NULL
 );
 
--- ALTER TABLE "refunds"
+ALTER TABLE "refunds"
 ADD CONSTRAINT "refunds_gateway_payment_attempt_check"
 CHECK (
     "method" <> 'GATEWAY'
@@ -1072,4 +1072,510 @@ CHECK ("file_size_bytes" > 0);
 
 -- =========================================================
 -- End of Refund Management custom constraints
+-- =========================================================
+
+-- =========================================================
+-- Start of Inventory & Order Integration custom constraints
+-- =========================================================
+-- Add these statements to the generated Prisma migration.sql
+-- after the inventory_movements and orders tables/columns exist.
+-- Do not execute this file separately before the Prisma migration.
+
+-- All order sources require a payment deadline. The column is made NOT NULL
+-- by the Prisma-generated migration. Replace the previous customer-only rule.
+ALTER TABLE "orders"
+DROP CONSTRAINT IF EXISTS "orders_customer_payment_deadline_required";
+
+ALTER TABLE "orders"
+DROP CONSTRAINT IF EXISTS "orders_payment_deadline_check";
+
+ALTER TABLE "orders"
+ADD CONSTRAINT "orders_payment_deadline_check"
+CHECK ("payment_deadline_at" >= "placed_at");
+
+-- An ORDER movement is linked through order_id only.
+-- Other source types use reference_id; MANUAL may omit it.
+ALTER TABLE "inventory_movements"
+ADD CONSTRAINT "inventory_movements_reference_integrity_check"
+CHECK (
+    (
+        "reference_type" = 'ORDER'
+        AND "order_id" IS NOT NULL
+        AND "reference_id" IS NULL
+    )
+    OR
+    (
+        "reference_type" = 'MANUAL'
+        AND "order_id" IS NULL
+    )
+    OR
+    (
+        "reference_type" NOT IN ('ORDER', 'MANUAL')
+        AND "order_id" IS NULL
+        AND "reference_id" IS NOT NULL
+    )
+);
+
+-- quantity_delta is signed according to the movement type.
+ALTER TABLE "inventory_movements"
+ADD CONSTRAINT "inventory_movements_quantity_delta_check"
+CHECK (
+    (
+        "movement_type" IN ('STOCKIN', 'RETURN', 'RESERVATION')
+        AND "quantity_delta" > 0
+    )
+    OR
+    (
+        "movement_type" IN (
+            'STOCKOUT',
+            'RESERVATION_CONFIRMATION',
+            'RESERVATION_RELEASE'
+        )
+        AND "quantity_delta" < 0
+    )
+    OR
+    (
+        "movement_type" = 'ADJUSTMENT'
+        AND "quantity_delta" <> 0
+    )
+);
+
+
+-- =========================================================
+-- End of Inventory & Order Integration custom constraints
+-- =========================================================
+
+-- =========================================================
+-- 10.08 — Inventory Allocation, Purchase Limits & Documents
+-- =========================================================
+-- These rules belong in the generated migration for the new
+-- Prisma fields/tables. This file remains a consolidated
+-- reference; do not execute it wholesale or re-run old sections.
+
+-- Warehouse priority controls only the system's preliminary
+-- allocation proposal. Admin approval remains authoritative.
+ALTER TABLE "warehouses"
+ADD CONSTRAINT "warehouses_priority_check"
+CHECK ("priority" >= 0);
+
+-- Variant-level purchase quantity rules.
+ALTER TABLE "product_variants"
+ADD CONSTRAINT "product_variants_purchase_limits_check"
+CHECK (
+    "min_order_quantity" >= 1
+    AND (
+        "max_order_quantity" IS NULL
+        OR "max_order_quantity" >= "min_order_quantity"
+    )
+    AND (
+        (
+            "max_quantity_per_customer" IS NULL
+            AND "purchase_limit_period_days" IS NULL
+        )
+        OR
+        (
+            "max_quantity_per_customer" IS NOT NULL
+            AND "max_quantity_per_customer" > 0
+            AND "purchase_limit_period_days" IS NOT NULL
+            AND "purchase_limit_period_days" > 0
+            AND "max_quantity_per_customer" >= "min_order_quantity"
+        )
+    )
+);
+
+-- Allocation rows must always represent a positive quantity.
+ALTER TABLE "order_item_warehouse_allocations"
+ADD CONSTRAINT "order_item_warehouse_allocations_quantity_check"
+CHECK ("quantity" > 0);
+
+-- A confirmed allocation must record who confirmed it and when.
+ALTER TABLE "order_item_warehouse_allocations"
+ADD CONSTRAINT "order_item_warehouse_allocations_confirmation_check"
+CHECK (
+    "status" <> 'CONFIRMED'
+    OR (
+        "confirmed_by_admin_id" IS NOT NULL
+        AND "confirmed_at" IS NOT NULL
+    )
+);
+
+-- Keep one current version of each document type per order.
+CREATE UNIQUE INDEX "order_documents_one_current_per_type"
+ON "order_documents" ("order_id", "document_type")
+WHERE "is_current" = TRUE;
+
+-- Versions must be positive; snapshot immutability is also enforced below.
+ALTER TABLE "order_documents"
+ADD CONSTRAINT "order_documents_version_check"
+CHECK ("version" > 0);
+
+-- The ordinary lookup indexes below are declared in Prisma Schema
+-- and will be created by the Prisma-generated migration:
+--   order_items_variant_order_idx
+--   orders_customer_created_status_idx
+--   warehouses_active_priority_idx
+-- Keep only partial indexes and cross-row rules in this custom SQL file.
+
+-- The following deferred trigger enforces cross-row allocation
+-- totals, which cannot be expressed using ordinary CHECK constraints.
+CREATE OR REPLACE FUNCTION assert_order_item_allocation_totals(
+    p_order_item_id UUID
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_item_quantity INTEGER;
+    v_order_status order_status;
+    v_fulfillment_status order_fulfillment_status;
+    v_active_quantity BIGINT;
+    v_reserved_quantity BIGINT;
+    v_confirmed_quantity BIGINT;
+BEGIN
+    SELECT oi.quantity, o.status, o.fulfillment_status
+    INTO v_item_quantity, v_order_status, v_fulfillment_status
+    FROM order_items oi
+    JOIN orders o ON o.id = oi.order_id
+    WHERE oi.id = p_order_item_id;
+
+    -- The order item may have been deleted in the same transaction.
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT
+        COALESCE(SUM(a.quantity) FILTER (
+            WHERE a.status IN ('RESERVED', 'CONFIRMED')
+        ), 0),
+        COALESCE(SUM(a.quantity) FILTER (
+            WHERE a.status = 'RESERVED'
+        ), 0),
+        COALESCE(SUM(a.quantity) FILTER (
+            WHERE a.status = 'CONFIRMED'
+        ), 0)
+    INTO v_active_quantity, v_reserved_quantity, v_confirmed_quantity
+    FROM order_item_warehouse_allocations a
+    WHERE a.order_item_id = p_order_item_id;
+
+    IF v_active_quantity > v_item_quantity THEN
+        RAISE EXCEPTION
+            'Active warehouse allocations (%) exceed order item quantity (%) for order item %',
+            v_active_quantity, v_item_quantity, p_order_item_id;
+    END IF;
+
+    -- ALLOCATED means the complete order-item quantity has a preliminary
+    -- warehouse allocation (normally in RESERVED state).
+    IF v_fulfillment_status = 'NOT_ALLOCATED'
+       AND v_active_quantity <> 0 THEN
+        RAISE EXCEPTION
+            'NOT_ALLOCATED fulfillment cannot retain active warehouse allocations for order item %',
+            p_order_item_id;
+    END IF;
+
+    IF v_fulfillment_status = 'ALLOCATED'
+       AND (v_reserved_quantity <> v_item_quantity OR v_confirmed_quantity <> 0) THEN
+        RAISE EXCEPTION
+            'ALLOCATED fulfillment requires the full item quantity to be RESERVED for order item %',
+            p_order_item_id;
+    END IF;
+
+    -- Once fulfillment is confirmed, all units must be confirmed allocations.
+    IF v_fulfillment_status IN ('CONFIRMED', 'PICKING', 'READY', 'COMPLETED')
+       AND v_confirmed_quantity <> v_item_quantity THEN
+        RAISE EXCEPTION
+            'Confirmed warehouse allocations (%) must equal order item quantity (%) for order item %',
+            v_confirmed_quantity, v_item_quantity, p_order_item_id;
+    END IF;
+
+    -- A cancelled fulfillment must not retain reserved or confirmed allocations.
+    IF (v_fulfillment_status = 'CANCELLED' OR v_order_status = 'CANCELLED')
+       AND v_active_quantity <> 0 THEN
+        RAISE EXCEPTION
+            'Cancelled orders/fulfillment cannot retain active warehouse allocations for order item %',
+            p_order_item_id;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION check_order_item_allocation_totals()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        PERFORM assert_order_item_allocation_totals(NEW.order_item_id);
+    ELSIF TG_OP = 'DELETE' THEN
+        PERFORM assert_order_item_allocation_totals(OLD.order_item_id);
+    ELSE
+        PERFORM assert_order_item_allocation_totals(OLD.order_item_id);
+
+        IF NEW.order_item_id IS DISTINCT FROM OLD.order_item_id THEN
+            PERFORM assert_order_item_allocation_totals(NEW.order_item_id);
+        END IF;
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "order_item_allocation_totals_check"
+AFTER INSERT OR UPDATE OR DELETE
+ON "order_item_warehouse_allocations"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION check_order_item_allocation_totals();
+
+-- Re-check totals when an order item is inserted or its quantity/order changes.
+CREATE OR REPLACE FUNCTION check_order_item_row_allocation_totals()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+
+        PERFORM assert_order_item_allocation_totals(
+            NEW.id
+        );
+
+    ELSIF TG_OP = 'UPDATE' THEN
+
+        PERFORM assert_order_item_allocation_totals(
+            NEW.id
+        );
+
+    ELSIF TG_OP = 'DELETE' THEN
+
+        PERFORM assert_order_item_allocation_totals(
+            OLD.id
+        );
+
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "order_item_row_allocation_totals_check"
+AFTER INSERT OR UPDATE OF quantity, order_id OR DELETE
+ON "order_items"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION check_order_item_row_allocation_totals();
+
+CREATE OR REPLACE FUNCTION check_order_fulfillment_allocation_totals()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_order_item_id UUID;
+    v_order_id UUID;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        v_order_id := NEW.id;
+
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.fulfillment_status IS NOT DISTINCT FROM OLD.fulfillment_status
+           AND NEW.status IS NOT DISTINCT FROM OLD.status THEN
+            RETURN NULL;
+        END IF;
+
+        v_order_id := NEW.id;
+
+    ELSE
+        RETURN NULL;
+    END IF;
+
+    FOR v_order_item_id IN
+        SELECT id
+        FROM order_items
+        WHERE order_id = v_order_id
+    LOOP
+        PERFORM assert_order_item_allocation_totals(v_order_item_id);
+    END LOOP;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "order_fulfillment_allocation_totals_check"
+AFTER INSERT OR UPDATE OF status, fulfillment_status
+ON "orders"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION check_order_fulfillment_allocation_totals();
+
+-- Reserved allocation quantities must be covered by the inventory row's
+-- quantity_reserved value. This is checked at transaction commit so a service
+-- can update allocation rows and Inventory counters in either order inside
+-- the same transaction.
+CREATE OR REPLACE FUNCTION assert_inventory_reserved_allocations(
+    p_inventory_id UUID
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_quantity_reserved INTEGER;
+    v_allocated_reserved BIGINT;
+BEGIN
+    SELECT quantity_reserved
+    INTO v_quantity_reserved
+    FROM inventory
+    WHERE id = p_inventory_id;
+
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT COALESCE(SUM(quantity), 0)
+    INTO v_allocated_reserved
+    FROM order_item_warehouse_allocations
+    WHERE inventory_id = p_inventory_id
+      AND status = 'RESERVED';
+
+    IF v_allocated_reserved > v_quantity_reserved THEN
+        RAISE EXCEPTION
+            'Reserved allocations (%) exceed inventory.quantity_reserved (%) for inventory %',
+            v_allocated_reserved, v_quantity_reserved, p_inventory_id;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION check_inventory_reserved_allocations()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'order_item_warehouse_allocations' THEN
+
+        IF TG_OP = 'INSERT' THEN
+
+            PERFORM assert_inventory_reserved_allocations(
+                NEW.inventory_id
+            );
+
+        ELSIF TG_OP = 'DELETE' THEN
+
+            PERFORM assert_inventory_reserved_allocations(
+                OLD.inventory_id
+            );
+
+        ELSIF TG_OP = 'UPDATE' THEN
+
+            PERFORM assert_inventory_reserved_allocations(
+                OLD.inventory_id
+            );
+
+            IF NEW.inventory_id IS DISTINCT FROM OLD.inventory_id THEN
+                PERFORM assert_inventory_reserved_allocations(
+                    NEW.inventory_id
+                );
+            END IF;
+
+        END IF;
+
+    ELSIF TG_TABLE_NAME = 'inventory' THEN
+
+        IF TG_OP = 'INSERT' OR TG_OP = 'UPDATE' THEN
+
+            PERFORM assert_inventory_reserved_allocations(
+                NEW.id
+            );
+
+        END IF;
+
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER "allocation_inventory_reserved_total_check"
+AFTER INSERT OR UPDATE OR DELETE
+ON "order_item_warehouse_allocations"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION check_inventory_reserved_allocations();
+
+CREATE CONSTRAINT TRIGGER "inventory_reserved_allocation_total_check"
+AFTER INSERT OR UPDATE OF "quantity_reserved"
+ON "inventory"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION check_inventory_reserved_allocations();
+
+-- Allocation history is append-only: corrections are represented by new rows.
+CREATE OR REPLACE FUNCTION prevent_order_allocation_history_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'order_allocation_history is append-only';
+END;
+$$;
+
+CREATE TRIGGER "order_allocation_history_immutable"
+BEFORE UPDATE OR DELETE
+ON "order_allocation_history"
+FOR EACH ROW
+EXECUTE FUNCTION prevent_order_allocation_history_mutation();
+
+-- Admin-originated history actions require an admin actor; system actions do not.
+ALTER TABLE "order_allocation_history"
+ADD CONSTRAINT "order_allocation_history_actor_check"
+CHECK (
+    ("action" IN ('SYSTEM_PROPOSED', 'SYSTEM_RELEASED') AND "changed_by_admin_id" IS NULL)
+    OR
+    ("action" IN ('ADMIN_UPDATED', 'ADMIN_CONFIRMED', 'ADMIN_REOPENED') AND "changed_by_admin_id" IS NOT NULL)
+);
+
+-- Document snapshots are immutable. The only permitted update is retiring
+-- the current version (is_current: TRUE -> FALSE); deletion is prohibited.
+CREATE OR REPLACE FUNCTION protect_order_document_snapshot()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'order_documents cannot be deleted';
+    END IF;
+
+    IF OLD.is_current IS DISTINCT FROM TRUE
+       OR NEW.is_current IS DISTINCT FROM FALSE
+       OR (to_jsonb(NEW) - 'is_current') IS DISTINCT FROM (to_jsonb(OLD) - 'is_current') THEN
+        RAISE EXCEPTION 'order document snapshots are immutable; only current-to-retired is allowed';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER "order_documents_snapshot_immutable"
+BEFORE UPDATE OR DELETE
+ON "order_documents"
+FOR EACH ROW
+EXECUTE FUNCTION protect_order_document_snapshot();
+
+-- Application/service-level rules still required:
+-- 1. Allocate against the aggregate sellable stock of a Variant.
+-- 2. Reserve stock atomically across warehouses; do not decrement
+--    quantity_on_hand during the initial reservation.
+-- 3. Generate the preliminary allocation in ascending Warehouse.priority
+--    order (tie-break deterministically, e.g. by warehouse id).
+-- 4. Serialize customer/Variant purchase-limit checks to prevent concurrent
+--    checkouts from exceeding max_quantity_per_customer in the rolling window.
+-- 5. Count active reservations and paid orders awaiting admin review;
+--    exclude cancelled/expired orders. Apply the agreed refund policy.
+-- 6. Record every allocation change in order_allocation_history within the
+--    same transaction as the allocation update.
+-- 7. On admin confirmation, convert reserved quantity into physical stock-out
+--    exactly once, with idempotent inventory movement operation keys.
+-- 8. Store immutable document snapshots in order_documents. On regeneration,
+--    mark the old current version false and insert the next version; never
+--    overwrite an earlier snapshot.
+-- 9. Customer receipts are based on order snapshots and are independent of
+--    warehouse allocation. Picking slips are based on the approved allocation.
+
+-- =========================================================
+-- End of 10.08 custom constraints
 -- =========================================================
