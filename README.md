@@ -5,9 +5,9 @@ market. The project is being developed incrementally, with a focus on a
 maintainable backend, reliable data integrity, and a scalable foundation
 for store operations.
 
-> **Project status:** Backend development is in progress. Product,
-> catalog, authentication, and inventory foundations are implemented.
-> Order and payment management is the current development focus.
+> **Project status:** Backend Phases 01–10 are complete. The product,
+> catalog, authentication, inventory, order, and payment management
+> foundations are implemented. Shipping and returns management is next.
 
 ## Tech Stack
 
@@ -83,17 +83,17 @@ ecommerce-management-dashboard/
 -   [x] Phase 07 --- Database Migration & Validation
 -   [x] Phase 08 --- Authentication & Authorization
 -   [x] Phase 09 --- Product & Inventory Management
--   [ ] Phase 10 --- Order & Payment Management
+-   [x] Phase 10 --- Order & Payment Management
     -   [x] 10.00 --- Architecture & Schema Audit
     -   [x] 10.01 --- Order Management
     -   [x] 10.02 --- Order Items & Pricing
-    -   [ ] 10.03 --- Order Status & History
-    -   [ ] 10.04 --- Payment Provider Management
-    -   [ ] 10.05 --- Payment Management
-    -   [ ] 10.06 --- Payment Attempts & Webhooks
-    -   [ ] 10.07 --- Refund Management
-    -   [ ] 10.08 --- Inventory & Order Integration
-    -   [ ] 10.09 --- Integration & Regression Testing
+    -   [x] 10.03 --- Order Status & History
+    -   [x] 10.04 --- Payment Provider Management
+    -   [x] 10.05 --- Payment Management
+    -   [x] 10.06 --- Payment Attempts & Webhooks
+    -   [x] 10.07 --- Refund Management
+    -   [x] 10.08 --- Inventory & Order Integration
+    -   [x] 10.09 --- Integration & Regression Testing
 -   [ ] Phase 11 --- Shipping & Returns Management
 -   [ ] Phase 12 --- Dashboard API Development
 -   [ ] Phase 13 --- Frontend Development
@@ -146,7 +146,7 @@ The backend test suite uses Vitest. Run the tests from the `backend`
 directory:
 
 ``` bash
-npx vitest run --maxWorkers=1
+npx vitest run --pool=threads --maxWorkers=1
 ```
 
 Integration tests use the test environment configuration. Make sure the
@@ -157,8 +157,9 @@ before running them.
 
 -   The initial target market is Iran.
 -   The application uses the Iranian rial (IRR) for monetary values.
--   Payment gateway integrations are planned as part of the order and
-    payment development phase.
+-   Order and payment management foundations, including payment
+    providers, payment attempts, webhooks, refunds, and inventory
+    integration, are implemented and covered by the backend test suite.
 -   The project is being developed in phases; roadmap checkboxes
     indicate completed work, not merely planned scope.
 
