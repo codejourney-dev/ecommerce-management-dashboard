@@ -33,7 +33,7 @@ if (databaseName !== "ecommerce_dashboard_migration_test") {
 
 // Import database-dependent modules only after the safety guard.
 const { prisma } = await import("../../src/config/prisma.js");
-const { AdminStatus, MovementType } = await import(
+const { AdminStatus, MovementType, InventoryReferenceType } = await import(
     "../../generated/prisma/client.js"
 );
 const { createAccessToken, hashRefreshToken } = await import(
@@ -224,24 +224,26 @@ async function createVariant() {
     return { product, variant };
 }
 
-async function createMovementFixture(input: {
+type MovementFixtureInput = {
     movementType?: (typeof MovementType)[keyof typeof MovementType];
     quantityDelta?: number;
-    referenceType?: string;
+    referenceType?: (typeof InventoryReferenceType)[keyof typeof InventoryReferenceType];
     referenceId?: string | null;
     createdBy?: string | null;
     createdAt?: Date;
-} = {}) {
-    const warehouse = await createWarehouse();
-    const { product, variant } = await createVariant();
+};
 
-    const movement = await prisma.inventoryMovement.create({
+async function createMovementForFixture(
+    fixture: { warehouse: { id: string }; variant: { id: string } },
+    input: MovementFixtureInput = {},
+) {
+    return prisma.inventoryMovement.create({
         data: {
-            variantId: variant.id,
-            warehouseId: warehouse.id,
+            variantId: fixture.variant.id,
+            warehouseId: fixture.warehouse.id,
             movementType: input.movementType ?? MovementType.STOCKIN,
             quantityDelta: input.quantityDelta ?? 5,
-            referenceType: input.referenceType ?? "MANUAL",
+            referenceType: input.referenceType ?? InventoryReferenceType.MANUAL,
             referenceId: input.referenceId ?? randomUUID(),
             note: "Inventory movement integration test",
             createdBy: input.createdBy === undefined
@@ -250,8 +252,15 @@ async function createMovementFixture(input: {
             ...(input.createdAt ? { createdAt: input.createdAt } : {}),
         },
     });
+}
 
-    return { warehouse, product, variant, movement };
+async function createMovementFixture(input: MovementFixtureInput = {}) {
+    const warehouse = await createWarehouse();
+    const { product, variant } = await createVariant();
+    const fixture = { warehouse, product, variant };
+    const movement = await createMovementForFixture(fixture, input);
+
+    return { ...fixture, movement };
 }
 
 // -----------------------------------------------------------------------------
@@ -303,29 +312,46 @@ afterEach(async () => {
     }
 });
 
-afterAll(async () => {
-    try {
-        if (createdAdminIds.length) {
-            await prisma.adminUser.deleteMany({
-                where: { id: { in: createdAdminIds.splice(0) } },
-            });
+    afterAll(async () => {
+      try {
+        const adminIds = createdAdminIds.splice(0);
+        const roleIds = createdRoleIds.splice(0);
+        const sessionIds = createdSessionIds.splice(0);
+
+        // Remove dependent rows before deleting their parent records.
+        if (sessionIds.length) {
+          await prisma.adminSession.deleteMany({
+              where: { id: { in: sessionIds } },
+          });
         }
 
-        if (createdSessionIds.length) {
-            await prisma.adminSession.deleteMany({
-                where: { id: { in: createdSessionIds.splice(0) } },
-            });
+        if (adminIds.length) {
+          await prisma.adminUserRole.deleteMany({
+              where: { adminUserId: { in: adminIds } },
+          });
         }
 
-        if (createdRoleIds.length) {
-            await prisma.role.deleteMany({
-                where: { id: { in: createdRoleIds.splice(0) } },
-            });
+        if (roleIds.length) {
+          await prisma.rolePermission.deleteMany({
+              where: { roleId: { in: roleIds } },
+          });
         }
-    } finally {
+
+        if (adminIds.length) {
+          await prisma.adminUser.deleteMany({
+              where: { id: { in: adminIds } },
+          });
+        }
+
+        if (roleIds.length) {
+          await prisma.role.deleteMany({
+              where: { id: { in: roleIds } },
+          });
+        }
+      } finally {
         await prisma.$disconnect();
-    }
-});
+      }
+    });
 
 // -----------------------------------------------------------------------------
 // Inventory Movement API - dedicated /api/inventory-movements route
@@ -398,13 +424,20 @@ describe("Inventory Movement Management API", () => {
         expect(response.body.data[0].id).not.toBe(second.movement.id);
     });
 
-    it("paginates movement results", async () => {
-        await createMovementFixture();
-        await createMovementFixture();
-        await createMovementFixture();
+    it("paginates movement results within an isolated variant and warehouse", async () => {
+        const fixture = await createMovementFixture();
+        await createMovementForFixture(fixture, {
+            movementType: MovementType.STOCKOUT,
+            quantityDelta: -2,
+        });
+        await createMovementForFixture(fixture, {
+            movementType: MovementType.ADJUSTMENT,
+            quantityDelta: 1,
+        });
 
+        const filter = `variantId=${fixture.variant.id}&warehouseId=${fixture.warehouse.id}`;
         const firstPage = await api(permittedAdmin).get(
-            "/api/inventory-movements?page=1&limit=2",
+            `/api/inventory-movements?${filter}&page=1&limit=2`,
         );
 
         expectStatus(firstPage, 200);
@@ -417,7 +450,7 @@ describe("Inventory Movement Management API", () => {
         });
 
         const secondPage = await api(permittedAdmin).get(
-            "/api/inventory-movements?page=2&limit=2",
+            `/api/inventory-movements?${filter}&page=2&limit=2`,
         );
 
         expectStatus(secondPage, 200);
@@ -442,6 +475,18 @@ describe("Inventory Movement Management API", () => {
     it("returns an empty list when no movements match the filters", async () => {
         const response = await api(permittedAdmin).get(
             `/api/inventory-movements?variantId=${randomUUID()}`,
+        );
+
+        expectStatus(response, 200);
+        expect(response.body.data).toEqual([]);
+        expect(response.body.pagination.total).toBe(0);
+    });
+
+    it("accepts a valid orderId filter and returns no unrelated movements", async () => {
+        await createMovementFixture();
+
+        const response = await api(permittedAdmin).get(
+            `/api/inventory-movements?orderId=${randomUUID()}`,
         );
 
         expectStatus(response, 200);
@@ -486,7 +531,7 @@ describe("Inventory Movement Management API", () => {
         const referenceId = randomUUID();
 
         const matching = await createMovementFixture({
-            referenceType: "ORDER",
+            referenceType: InventoryReferenceType.TRANSFER,
             referenceId,
         });
 
@@ -496,14 +541,14 @@ describe("Inventory Movement Management API", () => {
         });
 
         const response = await api(permittedAdmin).get(
-            `/api/inventory-movements?referenceType=ORDER&referenceId=${referenceId}`,
+            `/api/inventory-movements?referenceType=TRANSFER&referenceId=${referenceId}`,
         );
 
         expectStatus(response, 200);
         expect(response.body.data).toHaveLength(1);
         expect(response.body.data[0]).toMatchObject({
             id: matching.movement.id,
-            referenceType: "ORDER",
+            referenceType: InventoryReferenceType.TRANSFER,
             referenceId,
         });
     });
@@ -514,15 +559,17 @@ describe("Inventory Movement Management API", () => {
         const to = new Date("2026-11-20T00:00:00.000Z");
 
         const matching = await createMovementFixture({ createdAt: inside });
-        await createMovementFixture({
+        await createMovementForFixture(matching, {
             createdAt: new Date("2026-11-05T12:00:00.000Z"),
         });
-        await createMovementFixture({
+        await createMovementForFixture(matching, {
             createdAt: new Date("2026-11-25T12:00:00.000Z"),
         });
 
         const response = await api(permittedAdmin).get(
-            `/api/inventory-movements?from=${encodeURIComponent(from.toISOString())}` +
+            `/api/inventory-movements?variantId=${matching.variant.id}` +
+            `&warehouseId=${matching.warehouse.id}` +
+            `&from=${encodeURIComponent(from.toISOString())}` +
             `&to=${encodeURIComponent(to.toISOString())}`,
         );
 
@@ -580,6 +627,15 @@ describe("Inventory Movement Management API", () => {
         expect(response.body.code).toBe("INVALID_REFERENCE_ID");
     });
 
+    it("rejects an invalid order ID UUID", async () => {
+        const response = await api(permittedAdmin).get(
+            "/api/inventory-movements?orderId=not-a-uuid",
+        );
+
+        expectStatus(response, 400);
+        expect(response.body.code).toBe("INVALID_ORDER_ID");
+    });
+
     it("rejects an invalid createdBy filter UUID", async () => {
         const response = await api(permittedAdmin).get(
             "/api/inventory-movements?createdBy=not-a-uuid",
@@ -596,6 +652,15 @@ describe("Inventory Movement Management API", () => {
 
         expectStatus(response, 400);
         expect(response.body.code).toBe("INVALID_MOVEMENT_TYPE");
+    });
+
+    it("rejects an unsupported movement reference type filter", async () => {
+        const response = await api(permittedAdmin).get(
+            "/api/inventory-movements?referenceType=UNKNOWN",
+        );
+
+        expectStatus(response, 400);
+        expect(response.body.code).toBe("INVALID_REFERENCE_TYPE");
     });
 
     it("rejects an invalid date range", async () => {

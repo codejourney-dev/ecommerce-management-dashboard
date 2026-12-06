@@ -1,10 +1,6 @@
 import { Router } from "express";
-import {
-    authenticateAdmin,
-} from "../middlewares/authenticate.middleware.js";
-import {
-    authorize,
-} from "../middlewares/authorize.middleware.js";
+import { authenticateAdmin } from "../middlewares/authenticate.middleware.js";
+import { authorize } from "../middlewares/authorize.middleware.js";
 import {
     listInventoryMovementsController,
     getInventoryMovementByIdController,
@@ -12,8 +8,9 @@ import {
 
 const router = Router();
 
-// Read-only audit history: both endpoints require an authenticated admin
-// with the inventory.view permission.
+// Read-only inventory audit history.
+// Mount this router at the inventory movements base path, for example:
+// /api/admin/inventory/movements
 router.get(
     "/",
     authenticateAdmin,

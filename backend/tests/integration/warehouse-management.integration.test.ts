@@ -32,9 +32,11 @@ if (databaseName !== "ecommerce_dashboard_migration_test") {
 
 // Import database-dependent modules only after the database safety guard.
 const { prisma } = await import("../../src/config/prisma.js");
-const { AdminStatus, MovementType } = await import(
-  "../../generated/prisma/client.js"
-);
+const {
+  AdminStatus,
+  MovementType,
+  InventoryReferenceType,
+} = await import("../../generated/prisma/client.js");
 const { createAccessToken, hashRefreshToken } = await import(
   "../../src/services/token.service.js"
 );
@@ -308,7 +310,7 @@ async function createMovementFixture(warehouseId: string) {
       warehouseId,
       movementType: MovementType.STOCKIN,
       quantityDelta: 12,
-      referenceType: "INTEGRATION_TEST",
+      referenceType: InventoryReferenceType.MANUAL,
       note: "Warehouse dependency integration fixture",
     },
   });
@@ -369,29 +371,46 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => {
-  try {
-    if (createdAdminIds.length) {
-      await prisma.adminUser.deleteMany({
-        where: { id: { in: createdAdminIds.splice(0) } },
-      });
-    }
+  afterAll(async () => {
+    try {
+      const adminIds = createdAdminIds.splice(0);
+      const roleIds = createdRoleIds.splice(0);
+      const sessionIds = createdSessionIds.splice(0);
 
-    if (createdSessionIds.length) {
-      await prisma.adminSession.deleteMany({
-        where: { id: { in: createdSessionIds.splice(0) } },
-      });
-    }
+      // Remove dependent rows before deleting their parent records.
+      if (sessionIds.length) {
+        await prisma.adminSession.deleteMany({
+            where: { id: { in: sessionIds } },
+        });
+      }
 
-    if (createdRoleIds.length) {
-      await prisma.role.deleteMany({
-        where: { id: { in: createdRoleIds.splice(0) } },
-      });
+      if (adminIds.length) {
+        await prisma.adminUserRole.deleteMany({
+            where: { adminUserId: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.rolePermission.deleteMany({
+            where: { roleId: { in: roleIds } },
+        });
+      }
+
+      if (adminIds.length) {
+        await prisma.adminUser.deleteMany({
+            where: { id: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.role.deleteMany({
+            where: { id: { in: roleIds } },
+        });
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-  } finally {
-    await prisma.$disconnect();
-  }
-});
+  });
 
 // -----------------------------------------------------------------------------
 // Warehouse Management API
@@ -636,8 +655,10 @@ describe("Warehouse Management API", () => {
   // Get details
   // ---------------------------------------------------------------------------
 
-  it("returns warehouse details including inventory counts", async () => {
+  it("returns warehouse details with current inventory and movement counts", async () => {
     const { warehouse } = await createWarehouseThroughApi();
+    await createInventoryFixture(warehouse.id);
+    await createMovementFixture(warehouse.id);
 
     const response = await api(permittedAdmin).get(
       `/api/warehouses/${warehouse.id}`,
@@ -649,8 +670,8 @@ describe("Warehouse Management API", () => {
       name: warehouse.name,
       code: warehouse.code,
       _count: {
-        inventory: 0,
-        inventoryMovements: 0,
+        inventory: 1,
+        inventoryMovements: 1,
       },
     });
   });

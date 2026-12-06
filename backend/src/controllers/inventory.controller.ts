@@ -1,5 +1,4 @@
 import type { Request, Response } from "express";
-import { MovementType } from "../../generated/prisma/client.js";
 import {
     InventoryServiceError,
     listInventory,
@@ -13,10 +12,7 @@ import {
     reserveInventory,
     releaseInventory,
     transferInventory,
-    listInventoryMovements,
-    getInventoryMovementById,
     type InventoryListQuery,
-    type InventoryMovementListQuery,
     type InventoryOperationInput,
     type InventoryAdjustmentInput,
     type InventoryTransferInput,
@@ -30,7 +26,6 @@ type ControllerHandler = (
 const UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const MOVEMENT_TYPES = Object.values(MovementType) as string[];
 
 /**
  * Converts BigInt values to strings before sending API responses.
@@ -281,6 +276,21 @@ function parseRequiredText(
     return normalized;
 }
 
+function parseRequiredUuid(
+    value: unknown,
+    fieldName: string
+): string {
+    if (typeof value !== "string" || !UUID_PATTERN.test(value)) {
+        throw new InventoryServiceError(
+            `${fieldName} must be a valid UUID.`,
+            `INVALID_${fieldName.replace(/([A-Z])/g, "_$1").toUpperCase()}`,
+            400
+        );
+    }
+
+    return value;
+}
+
 function parseOptionalText(
     value: unknown,
     fieldName: string,
@@ -333,8 +343,8 @@ function parseInventoryOperationBody(
     createdBy: string
 ): InventoryOperationInput {
     return {
-        variantId: parseRequiredText(body.variantId, "variantId", 36),
-        warehouseId: parseRequiredText(body.warehouseId, "warehouseId", 36),
+        variantId: parseRequiredUuid(body.variantId, "variantId"),
+        warehouseId: parseRequiredUuid(body.warehouseId, "warehouseId"),
         quantity: parsePositiveInteger(body.quantity, "quantity")!,
         note: parseOptionalText(body.note, "note", 5000),
         referenceType: parseOptionalText(
@@ -345,25 +355,6 @@ function parseInventoryOperationBody(
         referenceId: parseOptionalUuid(body.referenceId, "referenceId"),
         createdBy,
     };
-}
-
-function parseDateQuery(
-    value: unknown,
-    fieldName: string
-): string | undefined {
-    if (value === undefined || value === null || value === "") {
-        return undefined;
-    }
-
-    if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
-        throw new InventoryServiceError(
-            `${fieldName} must be a valid date.`,
-            `INVALID_${fieldName.toUpperCase()}`,
-            400
-        );
-    }
-
-    return value;
 }
 
 export const listInventoryController = createController(
@@ -426,6 +417,7 @@ export const getVariantInventoryController = createController(
 export const updateReorderLevelController = createController(
     async (req, res) => {
         const id = getParam(req, "id", "inventoryId");
+        getAuthenticatedAdminId(req);
         const body = getBody(req);
 
         const reorderLevel = parseNonNegativeInteger(
@@ -433,8 +425,16 @@ export const updateReorderLevelController = createController(
             "reorderLevel"
         );
 
+        if (reorderLevel === undefined) {
+            throw new InventoryServiceError(
+                "reorderLevel is required.",
+                "INVALID_REORDER_LEVEL",
+                400
+            );
+        }
+
         const result = await updateReorderLevel(id, {
-            reorderLevel: reorderLevel!,
+            reorderLevel,
         });
 
         sendSuccess(
@@ -470,11 +470,10 @@ export const adjustInventoryController = createController(
         const body = getBody(req);
 
         const input: InventoryAdjustmentInput = {
-            variantId: parseRequiredText(body.variantId, "variantId", 36),
-            warehouseId: parseRequiredText(
+            variantId: parseRequiredUuid(body.variantId, "variantId"),
+            warehouseId: parseRequiredUuid(
                 body.warehouseId,
-                "warehouseId",
-                36
+                "warehouseId"
             ),
             quantityDelta:
                 typeof body.quantityDelta === "number"
@@ -554,16 +553,14 @@ export const transferInventoryController = createController(
         const body = getBody(req);
 
         const input: InventoryTransferInput = {
-            variantId: parseRequiredText(body.variantId, "variantId", 36),
-            sourceWarehouseId: parseRequiredText(
+            variantId: parseRequiredUuid(body.variantId, "variantId"),
+            sourceWarehouseId: parseRequiredUuid(
                 body.sourceWarehouseId,
-                "sourceWarehouseId",
-                36
+                "sourceWarehouseId"
             ),
-            destinationWarehouseId: parseRequiredText(
+            destinationWarehouseId: parseRequiredUuid(
                 body.destinationWarehouseId,
-                "destinationWarehouseId",
-                36
+                "destinationWarehouseId"
             ),
             quantity: parsePositiveInteger(body.quantity, "quantity")!,
             note: parseOptionalText(body.note, "note", 5000),
@@ -579,69 +576,9 @@ export const transferInventoryController = createController(
     }
 );
 
-export const listInventoryMovementsController = createController(
-    async (req, res) => {
-        let movementType: MovementType | undefined;
-
-        if (req.query.movementType !== undefined) {
-            if (
-                typeof req.query.movementType !== "string" ||
-                !MOVEMENT_TYPES.includes(req.query.movementType)
-            ) {
-                throw new InventoryServiceError(
-                    "movementType is invalid.",
-                    "INVALID_MOVEMENT_TYPE",
-                    400
-                );
-            }
-
-            movementType = req.query.movementType as MovementType;
-        }
-
-        const query: InventoryMovementListQuery = {
-            page: parsePositiveInteger(req.query.page, "page", 1),
-            limit: parsePositiveInteger(req.query.limit, "limit", 20),
-            variantId: parseOptionalUuid(req.query.variantId, "variantId"),
-            warehouseId: parseOptionalUuid(
-                req.query.warehouseId,
-                "warehouseId"
-            ),
-            movementType,
-            referenceType: parseOptionalText(
-                req.query.referenceType,
-                "referenceType",
-                30
-            ),
-            referenceId: parseOptionalUuid(
-                req.query.referenceId,
-                "referenceId"
-            ),
-            createdBy: parseOptionalUuid(req.query.createdBy, "createdBy"),
-            from: parseDateQuery(req.query.from, "from"),
-            to: parseDateQuery(req.query.to, "to"),
-        };
-
-        const result = await listInventoryMovements(query);
-
-        sendSuccess(
-            res,
-            "Inventory movements retrieved successfully.",
-            result.data,
-            200,
-            result.pagination
-        );
-    }
-);
-
-export const getInventoryMovementByIdController = createController(
-    async (req, res) => {
-        const id = getParam(req, "id", "movementId");
-        const result = await getInventoryMovementById(id);
-
-        sendSuccess(
-            res,
-            "Inventory movement retrieved successfully.",
-            result
-        );
-    }
-);
+// Backward-compatible exports: movement history is implemented in its
+// dedicated read-only controller.
+export {
+    listInventoryMovementsController,
+    getInventoryMovementByIdController,
+} from "./inventory-movement.controller.js";

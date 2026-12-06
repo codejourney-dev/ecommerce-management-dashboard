@@ -307,35 +307,46 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => {
-  try {
-    if (createdSessionIds.length) {
-      await prisma.adminSession.deleteMany({
-        where: { id: { in: createdSessionIds.splice(0) } },
-      });
-    }
+  afterAll(async () => {
+    try {
+      const adminIds = createdAdminIds.splice(0);
+      const roleIds = createdRoleIds.splice(0);
+      const sessionIds = createdSessionIds.splice(0);
 
-    if (createdAdminIds.length) {
-      await prisma.adminUserRole.deleteMany({
-        where: { adminUserId: { in: createdAdminIds } },
-      });
-      await prisma.adminUser.deleteMany({
-        where: { id: { in: createdAdminIds.splice(0) } },
-      });
-    }
+      // Remove dependent rows before deleting their parent records.
+      if (sessionIds.length) {
+        await prisma.adminSession.deleteMany({
+            where: { id: { in: sessionIds } },
+        });
+      }
 
-    if (createdRoleIds.length) {
-      await prisma.rolePermission.deleteMany({
-        where: { roleId: { in: createdRoleIds } },
-      });
-      await prisma.role.deleteMany({
-        where: { id: { in: createdRoleIds.splice(0) } },
-      });
+      if (adminIds.length) {
+        await prisma.adminUserRole.deleteMany({
+            where: { adminUserId: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.rolePermission.deleteMany({
+            where: { roleId: { in: roleIds } },
+        });
+      }
+
+      if (adminIds.length) {
+        await prisma.adminUser.deleteMany({
+            where: { id: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.role.deleteMany({
+            where: { id: { in: roleIds } },
+        });
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-  } finally {
-    await prisma.$disconnect();
-  }
-});
+  });
 
 // -----------------------------------------------------------------------------
 // Cross-module regression checks
@@ -493,7 +504,7 @@ describe("Inventory Regression", () => {
 
     // Verify all six operations remain represented in the movement history.
     const movementHistory = await api(permittedAdmin).get(
-      `/api/inventory/movements?variantId=${variant.id}&warehouseId=${warehouse.id}&page=1&limit=20`,
+      `/api/inventory-movements?variantId=${variant.id}&warehouseId=${warehouse.id}&page=1&limit=20`,
     );
 
     expectStatus(movementHistory, 200);

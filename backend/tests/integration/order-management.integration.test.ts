@@ -61,7 +61,7 @@ const { default: app } = await import("../../src/app.js");
 // Permissions
 // -----------------------------------------------------------------------------
 
-const ORDER_PERMISSIONS = ["orders.view"] as const;
+const ORDER_PERMISSIONS = ["orders.view", "orders.update"] as const;
 
 // -----------------------------------------------------------------------------
 // Types and test state
@@ -159,6 +159,15 @@ function api(auth: AuthContext) {
         .get(path)
         .set("Authorization", `Bearer ${auth.accessToken}`);
     },
+    patch(path: string, body: Record<string, unknown>) {
+      return request(app)
+        .patch(path)
+        .set("Authorization", `Bearer ${auth.accessToken}`)
+        .set("Origin", auth.allowedOrigin)
+        .set("Cookie", `csrf_token=${auth.csrfToken}`)
+        .set("X-CSRF-Token", auth.csrfToken)
+        .send(body);
+    },
   };
 }
 
@@ -248,6 +257,7 @@ async function createOrder(input: {
       grandTotalRial: 100000n,
 
       placedAt: new Date(),
+      paymentDeadlineAt: new Date(Date.now() + 15 * 60 * 1000),
     },
   });
 
@@ -278,41 +288,82 @@ beforeAll(async () => {
 // -----------------------------------------------------------------------------
 // Cleanup
 // -----------------------------------------------------------------------------
+async function cleanupOrders() {
+  const orderIds = [...createdOrderIds];
 
+  if (!orderIds.length) return;
+
+  // تاریخچه باید قبل از سفارش حذف شود.
+  await prisma.orderStatusHistory.deleteMany({
+    where: {
+      orderId: { in: orderIds },
+    },
+  });
+
+  await prisma.order.deleteMany({
+    where: {
+      id: { in: orderIds },
+    },
+  });
+
+  // فقط بعد از پاک‌سازی موفق، شناسه‌ها را از لیست حذف کن.
+  createdOrderIds.splice(0, orderIds.length);
+}
 afterEach(async () => {
-  if (createdOrderIds.length) {
-    await prisma.order.deleteMany({
-      where: {
-        id: { in: createdOrderIds.splice(0) },
-      },
-    });
-  }
+  await cleanupOrders();
 });
 
 afterAll(async () => {
   try {
-    if (createdAdminIds.length) {
-      await prisma.adminUser.deleteMany({
-        where: {
-          id: { in: createdAdminIds.splice(0) },
-        },
-      });
-    }
+    // Retry order cleanup in case afterEach failed.
+    await cleanupOrders();
 
     if (createdSessionIds.length) {
+      const sessionIds = [...createdSessionIds];
+
       await prisma.adminSession.deleteMany({
         where: {
-          id: { in: createdSessionIds.splice(0) },
+          id: { in: sessionIds },
         },
       });
+
+      createdSessionIds.splice(0, sessionIds.length);
+    }
+
+    if (createdAdminIds.length) {
+      const adminIds = [...createdAdminIds];
+
+      await prisma.adminUserRole.deleteMany({
+        where: {
+          adminUserId: { in: adminIds },
+        },
+      });
+
+      await prisma.adminUser.deleteMany({
+        where: {
+          id: { in: adminIds },
+        },
+      });
+
+      createdAdminIds.splice(0, adminIds.length);
     }
 
     if (createdRoleIds.length) {
-      await prisma.role.deleteMany({
+      const roleIds = [...createdRoleIds];
+
+      await prisma.rolePermission.deleteMany({
         where: {
-          id: { in: createdRoleIds.splice(0) },
+          roleId: { in: roleIds },
         },
       });
+
+      await prisma.role.deleteMany({
+        where: {
+          id: { in: roleIds },
+        },
+      });
+
+      createdRoleIds.splice(0, roleIds.length);
     }
   } finally {
     await prisma.$disconnect();
@@ -358,7 +409,6 @@ describe("Order Management API", () => {
     const response = await api(permittedAdmin).get(
       `/api/orders?search=${encodeURIComponent(searchTerm)}&page=1&limit=1`,
     );
-    console.log("Orders response:", response.status, response.body, response.text);
     expectStatus(response, 200);
 
     expect(response.body.success).toBe(true);
@@ -463,15 +513,81 @@ describe("Order Management API", () => {
     expect(response.body.data.items).toEqual([]);
   });
   
+  it("returns an empty status history for an order without status changes", async () => {
+    const order = await createOrder();
+
+    const response = await api(permittedAdmin).get(
+      `/api/orders/${order.id}/status-history`,
+    );
+
+    expectStatus(response, 200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.data).toEqual([]);
+  });
+
+  it("returns empty warehouse allocations when an order has no items", async () => {
+    const order = await createOrder();
+
+    const response = await api(permittedAdmin).get(
+      `/api/orders/${order.id}/allocations`,
+    );
+
+    expectStatus(response, 200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.data).toEqual([]);
+  });
+
+  it("updates order status when the admin has permission and a valid CSRF token", async () => {
+    const order = await createOrder();
+
+    const response = await api(permittedAdmin).patch(
+      `/api/orders/${order.id}/status`,
+      {
+        newStatus: OrderStatus.CONFIRMED,
+        note: "Integration test payment confirmation.",
+      },
+    );
+
+    expectStatus(response, 200);
+    expect(response.body.success).toBe(true);
+
+    const updatedOrder = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: { status: true },
+    });
+    expect(updatedOrder?.status).toBe(OrderStatus.CONFIRMED);
+
+    const history = await prisma.orderStatusHistory.findMany({
+      where: { orderId: order.id },
+    });
+    expect(history).toHaveLength(1);
+    expect(history[0]?.newStatus).toBe(OrderStatus.CONFIRMED);
+  });
+
+  it("rejects order status updates without a valid CSRF token", async () => {
+    const order = await createOrder();
+
+    const response = await request(app)
+      .patch(`/api/orders/${order.id}/status`)
+      .set("Authorization", `Bearer ${permittedAdmin.accessToken}`)
+      .set("Origin", permittedAdmin.allowedOrigin)
+      .send({ newStatus: OrderStatus.CONFIRMED });
+
+    expectStatus(response, 403);
+
+    const unchangedOrder = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: { status: true },
+    });
+    expect(unchangedOrder?.status).toBe(OrderStatus.PENDING);
+  });
+
   it("returns 404 when the order does not exist", async () => {
     const missingOrderId = randomUUID();
 
     const response = await api(permittedAdmin).get(
       `/api/orders/${missingOrderId}`,
     );
-    console.log("404 response:", response.body);
     expectStatus(response, 404);
-    // expect(response.body.code).toBe("ORDER_NOT_FOUND");
-    // expect(response.body.error.code).toBe("ORDER_NOT_FOUND");
   });
 });

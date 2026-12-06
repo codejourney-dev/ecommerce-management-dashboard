@@ -321,29 +321,46 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => {
-  try {
-    if (createdAdminIds.length) {
-      await prisma.adminUser.deleteMany({
-        where: { id: { in: createdAdminIds.splice(0) } },
-      });
-    }
+  afterAll(async () => {
+    try {
+      const adminIds = createdAdminIds.splice(0);
+      const roleIds = createdRoleIds.splice(0);
+      const sessionIds = createdSessionIds.splice(0);
 
-    if (createdSessionIds.length) {
-      await prisma.adminSession.deleteMany({
-        where: { id: { in: createdSessionIds.splice(0) } },
-      });
-    }
+      // Remove dependent rows before deleting their parent records.
+      if (sessionIds.length) {
+        await prisma.adminSession.deleteMany({
+            where: { id: { in: sessionIds } },
+        });
+      }
 
-    if (createdRoleIds.length) {
-      await prisma.role.deleteMany({
-        where: { id: { in: createdRoleIds.splice(0) } },
-      });
+      if (adminIds.length) {
+        await prisma.adminUserRole.deleteMany({
+            where: { adminUserId: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.rolePermission.deleteMany({
+            where: { roleId: { in: roleIds } },
+        });
+      }
+
+      if (adminIds.length) {
+        await prisma.adminUser.deleteMany({
+            where: { id: { in: adminIds } },
+        });
+      }
+
+      if (roleIds.length) {
+        await prisma.role.deleteMany({
+            where: { id: { in: roleIds } },
+        });
+      }
+    } finally {
+      await prisma.$disconnect();
     }
-  } finally {
-    await prisma.$disconnect();
-  }
-});
+  });
 
 // -----------------------------------------------------------------------------
 // Inventory transaction guarantees

@@ -419,6 +419,8 @@ export async function validateOrderItems(
         sku: true,
         title: true,
         priceRial: true,
+        minOrderQuantity: true,
+        maxOrderQuantity: true,
 
         discountType: true,
         discountPercent: true,
@@ -455,6 +457,44 @@ export async function validateOrderItems(
         "Product variant has an invalid price.",
         "INVALID_PRODUCT_PRICE",
         500,
+      );
+    }
+
+    // Defaults keep legacy/mock records compatible; the database schema
+    // defaults minOrderQuantity to 1 and maxOrderQuantity to NULL.
+    const minOrderQuantity = variant.minOrderQuantity ?? 1;
+    const maxOrderQuantity = variant.maxOrderQuantity ?? null;
+
+    if (
+      !Number.isSafeInteger(minOrderQuantity) ||
+      minOrderQuantity <= 0 ||
+      (maxOrderQuantity !== null &&
+        (!Number.isSafeInteger(maxOrderQuantity) ||
+          maxOrderQuantity < minOrderQuantity))
+    ) {
+      throw new OrderPricingError(
+        "Product variant order quantity limits are misconfigured.",
+        "INVALID_PURCHASE_LIMIT_CONFIGURATION",
+        500,
+      );
+    }
+
+    if (item.quantity < minOrderQuantity) {
+      throw new OrderPricingError(
+        `Minimum order quantity for this variant is ${minOrderQuantity}.`,
+        "MIN_ORDER_QUANTITY_NOT_MET",
+        400,
+      );
+    }
+
+    if (
+      maxOrderQuantity !== null &&
+      item.quantity > maxOrderQuantity
+    ) {
+      throw new OrderPricingError(
+        `Maximum order quantity for this variant is ${maxOrderQuantity}.`,
+        "MAX_ORDER_QUANTITY_EXCEEDED",
+        400,
       );
     }
 

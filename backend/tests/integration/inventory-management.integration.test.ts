@@ -359,25 +359,42 @@ afterEach(async () => {
 
 afterAll(async () => {
     try {
-        if (createdAdminIds.length) {
-            await prisma.adminUser.deleteMany({
-                where: { id: { in: createdAdminIds.splice(0) } },
-            });
-        }
+    const adminIds = createdAdminIds.splice(0);
+    const roleIds = createdRoleIds.splice(0);
+    const sessionIds = createdSessionIds.splice(0);
 
-        if (createdSessionIds.length) {
-            await prisma.adminSession.deleteMany({
-                where: { id: { in: createdSessionIds.splice(0) } },
-            });
-        }
+    // Remove dependent rows before deleting their parent records.
+    if (sessionIds.length) {
+        await prisma.adminSession.deleteMany({
+            where: { id: { in: sessionIds } },
+        });
+    }
 
-        if (createdRoleIds.length) {
-            await prisma.role.deleteMany({
-                where: { id: { in: createdRoleIds.splice(0) } },
-            });
-        }
+    if (adminIds.length) {
+        await prisma.adminUserRole.deleteMany({
+            where: { adminUserId: { in: adminIds } },
+        });
+    }
+
+    if (roleIds.length) {
+        await prisma.rolePermission.deleteMany({
+            where: { roleId: { in: roleIds } },
+        });
+    }
+
+    if (adminIds.length) {
+        await prisma.adminUser.deleteMany({
+            where: { id: { in: adminIds } },
+        });
+    }
+
+    if (roleIds.length) {
+        await prisma.role.deleteMany({
+            where: { id: { in: roleIds } },
+        });
+    }
     } finally {
-        await prisma.$disconnect();
+    await prisma.$disconnect();
     }
 });
 
@@ -469,27 +486,40 @@ describe("Inventory Management API", () => {
         ).toContain(response.body.data[0].id);
     });
 
-    it("filters inventory by low-stock status", async () => {
-        const lowStock = await createInventoryFixture({
-            quantityOnHand: 2,
-            quantityReserved: 0,
-            reorderLevel: 5,
+    it("filters low-stock inventory without including healthy stock in the same warehouse", async () => {
+        const warehouse = await createWarehouse();
+        const lowVariant = await createVariant();
+        const healthyVariant = await createVariant();
+
+        const lowStock = await prisma.inventory.create({
+            data: {
+                variantId: lowVariant.variant.id,
+                warehouseId: warehouse.id,
+                quantityOnHand: 2,
+                quantityReserved: 0,
+                reorderLevel: 5,
+            },
         });
-        const healthyStock = await createInventoryFixture({
-            quantityOnHand: 20,
-            quantityReserved: 0,
-            reorderLevel: 5,
+        const healthyStock = await prisma.inventory.create({
+            data: {
+                variantId: healthyVariant.variant.id,
+                warehouseId: warehouse.id,
+                quantityOnHand: 20,
+                quantityReserved: 0,
+                reorderLevel: 5,
+            },
         });
 
         const response = await api(permittedAdmin).get(
-            `/api/inventory?lowStock=true&warehouseId=${lowStock.warehouse.id}`,
+            `/api/inventory?lowStock=true&warehouseId=${warehouse.id}`,
         );
 
         expectStatus(response, 200);
 
         const ids = response.body.data.map((item: { id: string }) => item.id);
-        expect(ids).toContain(lowStock.inventory.id);
-        expect(ids).not.toContain(healthyStock.inventory.id);
+        expect(ids).toContain(lowStock.id);
+        expect(ids).not.toContain(healthyStock.id);
+        expect(response.body.data).toHaveLength(1);
     });
 
     it("filters inventory by warehouse and variant", async () => {
@@ -618,9 +648,48 @@ describe("Inventory Management API", () => {
         expect(response.body.code).toBe("INVALID_REORDER_LEVEL");
     });
 
+    it("requires reorderLevel when updating the reorder threshold", async () => {
+        const fixture = await createInventoryFixture();
+
+        const response = await api(permittedAdmin).patch(
+            `/api/inventory/${fixture.inventory.id}/reorder-level`,
+            {},
+        );
+
+        expectStatus(response, 400);
+        expect(response.body.code).toBe("INVALID_REORDER_LEVEL");
+    });
+
     // -------------------------------------------------------------------------
     // Stock in
     // -------------------------------------------------------------------------
+
+    it("rejects malformed variant and warehouse UUIDs before writing inventory", async () => {
+        const fixture = await createInventoryFixture();
+
+        const invalidVariant = await api(permittedAdmin).post(
+            "/api/inventory/stock-in",
+            stockOperationPayload("not-a-uuid", fixture.warehouse.id),
+        );
+        expectStatus(invalidVariant, 400);
+        expect(invalidVariant.body.code).toBe("INVALID_VARIANT_ID");
+
+        const invalidWarehouse = await api(permittedAdmin).post(
+            "/api/inventory/stock-in",
+            stockOperationPayload(fixture.variant.id, "not-a-uuid"),
+        );
+        expectStatus(invalidWarehouse, 400);
+        expect(invalidWarehouse.body.code).toBe("INVALID_WAREHOUSE_ID");
+
+        const inventoryRows = await prisma.inventory.count({
+            where: { variantId: fixture.variant.id },
+        });
+        const movements = await prisma.inventoryMovement.count({
+            where: { variantId: fixture.variant.id },
+        });
+        expect(inventoryRows).toBe(1);
+        expect(movements).toBe(0);
+    });
 
     it("records stock-in, creates inventory when needed and attributes the movement to the authenticated admin", async () => {
         const warehouse = await createWarehouse();
@@ -1148,7 +1217,7 @@ describe("Inventory Management API", () => {
         expectStatus(stockInResponse, 201);
 
         const response = await api(permittedAdmin).get(
-            `/api/inventory/movements?movementType=STOCKIN&variantId=${fixture.variant.id}&warehouseId=${fixture.warehouse.id}&createdBy=${permittedAdmin.adminId}&page=1&limit=10`,
+            `/api/inventory-movements?movementType=STOCKIN&variantId=${fixture.variant.id}&warehouseId=${fixture.warehouse.id}&createdBy=${permittedAdmin.adminId}&page=1&limit=10`,
         );
 
         expectStatus(response, 200);
@@ -1181,7 +1250,7 @@ describe("Inventory Management API", () => {
 
         const movementId = created.body.data.movement.id;
         const response = await api(permittedAdmin).get(
-            `/api/inventory/movements/${movementId}`,
+            `/api/inventory-movements/${movementId}`,
         );
 
         expectStatus(response, 200);
@@ -1196,7 +1265,7 @@ describe("Inventory Management API", () => {
 
     it("returns 404 for a movement that does not exist", async () => {
         const response = await api(permittedAdmin).get(
-            `/api/inventory/movements/${randomUUID()}`,
+            `/api/inventory-movements/${randomUUID()}`,
         );
 
         expectStatus(response, 404);
@@ -1205,7 +1274,7 @@ describe("Inventory Management API", () => {
 
     it("rejects an unsupported movement type filter", async () => {
         const response = await api(permittedAdmin).get(
-            "/api/inventory/movements?movementType=UNKNOWN",
+            "/api/inventory-movements?movementType=UNKNOWN",
         );
 
         expectStatus(response, 400);
@@ -1214,7 +1283,7 @@ describe("Inventory Management API", () => {
 
     it("rejects an invalid movement date range", async () => {
         const response = await api(permittedAdmin).get(
-            "/api/inventory/movements?from=2026-11-20T12:00:00.000Z&to=2026-11-19T12:00:00.000Z",
+            "/api/inventory-movements?from=2026-11-20T12:00:00.000Z&to=2026-11-19T12:00:00.000Z",
         );
 
         expectStatus(response, 400);
@@ -1223,7 +1292,7 @@ describe("Inventory Management API", () => {
 
     it("rejects an invalid createdBy filter UUID", async () => {
         const response = await api(permittedAdmin).get(
-            "/api/inventory/movements?createdBy=not-a-uuid",
+            "/api/inventory-movements?createdBy=not-a-uuid",
         );
 
         expectStatus(response, 400);

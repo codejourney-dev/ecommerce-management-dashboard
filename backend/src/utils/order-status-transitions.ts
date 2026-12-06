@@ -1,11 +1,13 @@
-
 import {
     FulfillmentType,
     OrderStatus,
 } from "../../generated/prisma/client.js";
 
-// Allowed Order Status Transitions
-
+/**
+ * Central order-state graph.
+ * REQUIRES_REVIEW is used for verified late payments and other reconciliation
+ * cases; it must not be treated as a successful fulfillment confirmation.
+ */
 export const ORDER_STATUS_TRANSITIONS: Record<
     OrderStatus,
     readonly OrderStatus[]
@@ -13,17 +15,26 @@ export const ORDER_STATUS_TRANSITIONS: Record<
     [OrderStatus.PENDING]: [
         OrderStatus.CONFIRMED,
         OrderStatus.CANCELLED,
+        OrderStatus.REQUIRES_REVIEW,
     ],
 
     [OrderStatus.CONFIRMED]: [
         OrderStatus.PROCESSING,
         OrderStatus.CANCELLED,
+        OrderStatus.REQUIRES_REVIEW,
     ],
 
     [OrderStatus.PROCESSING]: [
         OrderStatus.SHIPPED,
         OrderStatus.DELIVERED,
         OrderStatus.CANCELLED,
+        OrderStatus.REQUIRES_REVIEW,
+    ],
+
+    [OrderStatus.REQUIRES_REVIEW]: [
+        OrderStatus.CONFIRMED,
+        OrderStatus.CANCELLED,
+        OrderStatus.REFUNDED,
     ],
 
     [OrderStatus.SHIPPED]: [
@@ -36,22 +47,20 @@ export const ORDER_STATUS_TRANSITIONS: Record<
 
     [OrderStatus.CANCELLED]: [
         OrderStatus.REFUNDED,
+        OrderStatus.REQUIRES_REVIEW,
     ],
 
     [OrderStatus.REFUNDED]: [],
 };
 
-// Check Whether an Order Status Transition Is Allowed
-
 export function canTransitionOrderStatus(
     currentStatus: OrderStatus,
     nextStatus: OrderStatus,
-    fulfillmentType: FulfillmentType
+    fulfillmentType: FulfillmentType,
 ): boolean {
-    const allowedTransitions =
-        ORDER_STATUS_TRANSITIONS[currentStatus];
+    const allowedTransitions = ORDER_STATUS_TRANSITIONS[currentStatus];
 
-    if (!allowedTransitions.includes(nextStatus)) {
+    if (!allowedTransitions?.includes(nextStatus)) {
         return false;
     }
 

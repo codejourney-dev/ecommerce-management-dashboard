@@ -1,4 +1,4 @@
-import { Prisma, MovementType } from "../../generated/prisma/client.js";
+import { InventoryReferenceType, Prisma, MovementType } from "../../generated/prisma/client.js";
 import { prisma } from "../config/prisma.js";
 
 const DEFAULT_PAGE = 1;
@@ -28,6 +28,7 @@ export interface InventoryMovementListQuery {
     movementType?: MovementType;
     referenceType?: string;
     referenceId?: string;
+    orderId?: string;
     createdBy?: string;
     from?: Date | string;
     to?: Date | string;
@@ -215,6 +216,7 @@ export async function listInventoryMovements(
             query.referenceId,
             "referenceId"
         );
+        const orderId = normalizeOptionalUuid(query.orderId, "orderId");
         const createdBy = normalizeOptionalUuid(
             query.createdBy,
             "createdBy"
@@ -233,13 +235,28 @@ export async function listInventoryMovements(
             );
         }
 
-        const referenceType =
-            query.referenceType === undefined
-                ? undefined
-                : normalizeText(query.referenceType, "referenceType", {
-                      required: true,
-                      maxLength: MAX_REFERENCE_TYPE_LENGTH,
-                  });
+        const referenceType = (() => {
+            if (query.referenceType === undefined) return undefined;
+
+            const value = normalizeText(query.referenceType, "referenceType", {
+                required: true,
+                maxLength: MAX_REFERENCE_TYPE_LENGTH,
+            });
+
+            if (
+                !Object.values(InventoryReferenceType).includes(
+                    value as InventoryReferenceType
+                )
+            ) {
+                throw new InventoryMovementServiceError(
+                    "referenceType is invalid.",
+                    "INVALID_REFERENCE_TYPE",
+                    400
+                );
+            }
+
+            return value as InventoryReferenceType;
+        })();
 
         const from = normalizeDate(query.from, "from");
         const to = normalizeDate(query.to, "to");
@@ -258,6 +275,7 @@ export async function listInventoryMovements(
             ...(movementType ? { movementType } : {}),
             ...(referenceType ? { referenceType } : {}),
             ...(referenceId ? { referenceId } : {}),
+            ...(orderId ? { orderId } : {}),
             ...(createdBy ? { createdBy } : {}),
             ...(from || to
                 ? {

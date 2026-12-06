@@ -1,8 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, MovementType } from "../../generated/prisma/client.js";
+import {
+    InventoryReferenceType,
+    Prisma,
+    MovementType,
+} from "../../generated/prisma/client.js";
 import { prisma } from "../config/prisma.js";
+import {
+    InventoryServiceError,
+    stockInInTransaction,
+    stockOutInTransaction,
+    adjustInventoryInTransaction,
+    returnStockInTransaction,
+    reserveInventoryInTransaction,
+    releaseInventoryInTransaction,
+    transferInventoryInTransaction,
+} from "./inventory-operations.service.js";
 
-type TransactionClient = Prisma.TransactionClient;
+export { InventoryServiceError };
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
@@ -12,17 +26,6 @@ const MAX_REFERENCE_TYPE_LENGTH = 30;
 
 const UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export class InventoryServiceError extends Error {
-    constructor(
-        message: string,
-        public readonly code: string,
-        public readonly statusCode: number = 400
-    ) {
-        super(message);
-        this.name = "InventoryServiceError";
-    }
-}
 
 export interface InventoryListQuery {
     page?: number;
@@ -43,6 +46,7 @@ export interface InventoryMovementListQuery {
     movementType?: MovementType;
     referenceType?: string;
     referenceId?: string;
+    orderId?: string;
     createdBy?: string;
     from?: Date | string;
     to?: Date | string;
@@ -255,23 +259,64 @@ function normalizeMovementMetadata(input: {
     referenceId?: string;
     createdBy?: string;
 }) {
+    const referenceTypeValue = normalizeText(
+        input.referenceType ?? InventoryReferenceType.MANUAL,
+        "referenceType",
+        {
+            required: true,
+            maxLength: MAX_REFERENCE_TYPE_LENGTH,
+        }
+    );
+
+    if (
+        !Object.values(InventoryReferenceType).includes(
+            referenceTypeValue as InventoryReferenceType
+        )
+    ) {
+        throw new InventoryServiceError(
+            "referenceType is invalid.",
+            "INVALID_REFERENCE_TYPE",
+            400
+        );
+    }
+
+    const referenceType = referenceTypeValue as InventoryReferenceType;
+    // Reservation is a movement action, not a source category in the
+    // InventoryReferenceType enum; manual reserve/release records use MANUAL.
+    const referenceId = normalizeOptionalUuid(
+        input.referenceId,
+        "referenceId"
+    );
+
+    // Order movements are created only by order-aware transaction services,
+    // which must also provide orderId. Public/manual inventory endpoints
+    // cannot safely create an ORDER movement.
+    if (referenceType === InventoryReferenceType.ORDER) {
+        throw new InventoryServiceError(
+            "ORDER movements must be created by an order transaction.",
+            "INVALID_MOVEMENT_REFERENCE",
+            400
+        );
+    }
+
+    if (
+        referenceType !== InventoryReferenceType.MANUAL &&
+        !referenceId
+    ) {
+        throw new InventoryServiceError(
+            "referenceId is required for this movement reference type.",
+            "INVALID_MOVEMENT_REFERENCE",
+            400
+        );
+    }
+
     return {
         note: normalizeText(input.note, "note", {
             required: false,
             maxLength: MAX_NOTE_LENGTH,
         }),
-        referenceType: normalizeText(
-            input.referenceType ?? "MANUAL",
-            "referenceType",
-            {
-                required: true,
-                maxLength: MAX_REFERENCE_TYPE_LENGTH,
-            }
-        ),
-        referenceId: normalizeOptionalUuid(
-            input.referenceId,
-            "referenceId"
-        ),
+        referenceType,
+        referenceId,
         createdBy: normalizeOptionalUuid(input.createdBy, "createdBy"),
     };
 }
@@ -316,171 +361,6 @@ function throwPrismaError(error: unknown): never {
     }
 
     throw error;
-}
-
-async function assertVariantExists(
-    tx: TransactionClient,
-    variantId: string,
-    requireActive = false
-) {
-    const variant = await tx.productVariant.findFirst({
-        where: {
-            id: variantId,
-            product: {
-                is: {
-                    deletedAt: null,
-                },
-            },
-        },
-        select: {
-            id: true,
-            isActive: true,
-            productId: true,
-        },
-    });
-
-    if (!variant) {
-        throw new InventoryServiceError(
-            "The product variant was not found.",
-            "VARIANT_NOT_FOUND",
-            404
-        );
-    }
-
-    if (requireActive && !variant.isActive) {
-        throw new InventoryServiceError(
-            "Inventory cannot be reserved or dispatched for an inactive variant.",
-            "VARIANT_INACTIVE",
-            409
-        );
-    }
-
-    return variant;
-}
-
-async function assertWarehouseExists(
-    tx: TransactionClient,
-    warehouseId: string,
-    requireActive = true
-) {
-    const warehouse = await tx.warehouse.findUnique({
-        where: { id: warehouseId },
-        select: {
-            id: true,
-            isActive: true,
-        },
-    });
-
-    if (!warehouse) {
-        throw new InventoryServiceError(
-            "The warehouse was not found.",
-            "WAREHOUSE_NOT_FOUND",
-            404
-        );
-    }
-
-    if (requireActive && !warehouse.isActive) {
-        throw new InventoryServiceError(
-            "This warehouse is inactive and cannot receive new inventory operations.",
-            "WAREHOUSE_INACTIVE",
-            409
-        );
-    }
-
-    return warehouse;
-}
-
-async function getInventoryRecord(
-    tx: TransactionClient,
-    variantId: string,
-    warehouseId: string
-) {
-    return tx.inventory.findUnique({
-        where: {
-            variantId_warehouseId: {
-                variantId,
-                warehouseId,
-            },
-        },
-    });
-}
-
-async function getOrCreateInventoryRecord(
-    tx: TransactionClient,
-    variantId: string,
-    warehouseId: string
-) {
-    return tx.inventory.upsert({
-        where: {
-            variantId_warehouseId: {
-                variantId,
-                warehouseId,
-            },
-        },
-        create: {
-            variantId,
-            warehouseId,
-            quantityOnHand: 0,
-            quantityReserved: 0,
-            reorderLevel: 0,
-        },
-        update: {},
-    });
-}
-
-async function createMovement(
-    tx: TransactionClient,
-    input: {
-        variantId: string;
-        warehouseId: string;
-        movementType: MovementType;
-        quantityDelta: number;
-        referenceType: string;
-        referenceId?: string;
-        note: string;
-        createdBy?: string;
-    }
-) {
-    return tx.inventoryMovement.create({
-        data: {
-            variantId: input.variantId,
-            warehouseId: input.warehouseId,
-            movementType: input.movementType,
-            quantityDelta: input.quantityDelta,
-            referenceType: input.referenceType,
-            referenceId: input.referenceId,
-            note: input.note,
-            createdBy: input.createdBy,
-        },
-    });
-}
-
-function ensureAvailableStock(
-    inventory: {
-        quantityOnHand: number;
-        quantityReserved: number;
-    },
-    quantity: number
-) {
-    const available = inventory.quantityOnHand - inventory.quantityReserved;
-
-    if (available < quantity) {
-        throw new InventoryServiceError(
-            `Insufficient available stock. Available: ${available}, requested: ${quantity}.`,
-            "INSUFFICIENT_STOCK",
-            409
-        );
-    }
-}
-
-function ensureSafeQuantityResult(value: number, fieldName: string) {
-    if (!Number.isSafeInteger(value) || value < 0) {
-        throw new InventoryServiceError(
-            `${fieldName} would become invalid.`,
-            "INVALID_INVENTORY_RESULT",
-            409
-        );
-    }
 }
 
 export async function listInventory(query: InventoryListQuery = {}) {
@@ -832,657 +712,208 @@ export async function updateReorderLevel(
     }
 }
 
-export async function stockIn(input: InventoryOperationInput) {
+async function runInventoryTransaction<T>(
+    operation: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
     try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-        const metadata = normalizeMovementMetadata(input);
-
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, false);
-                await assertWarehouseExists(tx, warehouseId, true);
-
-                const inventory = await getOrCreateInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                const nextQuantity = inventory.quantityOnHand + quantity;
-                ensureSafeQuantityResult(nextQuantity, "quantityOnHand");
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityOnHand: {
-                            increment: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.STOCKIN,
-                    quantityDelta: quantity,
-                    referenceType: metadata.referenceType || "MANUAL",
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Stock received successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
+        return await prisma.$transaction(operation, {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        });
     } catch (error) {
         throwPrismaError(error);
     }
+}
+
+function normalizeAdjustmentDelta(value: unknown): number {
+    if (
+        typeof value !== "number" ||
+        !Number.isSafeInteger(value) ||
+        value === 0 ||
+        Math.abs(value) > 2_147_483_647
+    ) {
+        throw new InventoryServiceError(
+            "quantityDelta must be a non-zero safe integer.",
+            "INVALID_QUANTITY_DELTA",
+            400
+        );
+    }
+
+    return value;
+}
+
+export async function stockIn(input: InventoryOperationInput) {
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+    const metadata = normalizeMovementMetadata(input);
+
+    return runInventoryTransaction(async (tx) => {
+        const result = await stockInInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantity,
+            ...metadata,
+        });
+
+        return {
+            message: "Stock received successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function stockOut(input: InventoryOperationInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-        const metadata = normalizeMovementMetadata(input);
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+    const metadata = normalizeMovementMetadata(input);
 
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, true);
-                await assertWarehouseExists(tx, warehouseId, true);
+    return runInventoryTransaction(async (tx) => {
+        const result = await stockOutInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantity,
+            ...metadata,
+        });
 
-                const inventory = await getInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                if (!inventory) {
-                    throw new InventoryServiceError(
-                        "No inventory record exists for this variant in the selected warehouse.",
-                        "INVENTORY_NOT_FOUND",
-                        404
-                    );
-                }
-
-                ensureAvailableStock(inventory, quantity);
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityOnHand: {
-                            decrement: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.STOCKOUT,
-                    quantityDelta: -quantity,
-                    referenceType: metadata.referenceType,
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Stock dispatched successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
-    }
+        return {
+            message: "Stock dispatched successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function adjustInventory(input: InventoryAdjustmentInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantityDelta = normalizeAdjustmentDelta(input.quantityDelta);
+    const metadata = normalizeMovementMetadata(input);
 
-        if (
-            typeof input.quantityDelta !== "number" ||
-            !Number.isSafeInteger(input.quantityDelta) ||
-            input.quantityDelta === 0 ||
-            Math.abs(input.quantityDelta) > 2_147_483_647
-        ) {
-            throw new InventoryServiceError(
-                "quantityDelta must be a non-zero safe integer.",
-                "INVALID_QUANTITY_DELTA",
-                400
-            );
-        }
+    return runInventoryTransaction(async (tx) => {
+        const result = await adjustInventoryInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantityDelta,
+            ...metadata,
+        });
 
-        const metadata = normalizeMovementMetadata(input);
-
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, false);
-                await assertWarehouseExists(tx, warehouseId, true);
-
-                const inventory = await getInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                if (!inventory) {
-                    throw new InventoryServiceError(
-                        "No inventory record exists for this variant in the selected warehouse.",
-                        "INVENTORY_NOT_FOUND",
-                        404
-                    );
-                }
-
-                const nextQuantity =
-                    inventory.quantityOnHand + input.quantityDelta;
-
-                ensureSafeQuantityResult(nextQuantity, "quantityOnHand");
-
-                if (nextQuantity < inventory.quantityReserved) {
-                    throw new InventoryServiceError(
-                        "The adjustment cannot reduce on-hand stock below the reserved quantity.",
-                        "ADJUSTMENT_BELOW_RESERVED_STOCK",
-                        409
-                    );
-                }
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityOnHand: {
-                            increment: input.quantityDelta,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.ADJUSTMENT,
-                    quantityDelta: input.quantityDelta,
-                    referenceType: metadata.referenceType,
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Inventory adjusted successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
-    }
+        return {
+            message: "Inventory adjusted successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function returnStock(input: InventoryOperationInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-        const metadata = normalizeMovementMetadata({
-            ...input,
-            referenceType: input.referenceType ?? "RETURN",
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+    const metadata = normalizeMovementMetadata({
+        ...input,
+        referenceType: input.referenceType ?? InventoryReferenceType.RETURN,
+        referenceId: input.referenceId ?? randomUUID(),
+    });
+
+    return runInventoryTransaction(async (tx) => {
+        const result = await returnStockInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantity,
+            ...metadata,
+            referenceId: metadata.referenceId ?? randomUUID(),
         });
 
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, false);
-                await assertWarehouseExists(tx, warehouseId, true);
-
-                const inventory = await getOrCreateInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                const nextQuantity = inventory.quantityOnHand + quantity;
-                ensureSafeQuantityResult(nextQuantity, "quantityOnHand");
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityOnHand: {
-                            increment: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.RETURN,
-                    quantityDelta: quantity,
-                    referenceType: metadata.referenceType || "RETURN",
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Returned stock recorded successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
-    }
+        return {
+            message: "Returned stock recorded successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function reserveInventory(input: InventoryOperationInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-        const metadata = normalizeMovementMetadata(input);
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+    const metadata = normalizeMovementMetadata(input);
 
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, true);
-                await assertWarehouseExists(tx, warehouseId, true);
+    return runInventoryTransaction(async (tx) => {
+        const result = await reserveInventoryInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantity,
+            ...metadata,
+        });
 
-                const inventory = await getInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                if (!inventory) {
-                    throw new InventoryServiceError(
-                        "No inventory record exists for this variant in the selected warehouse.",
-                        "INVENTORY_NOT_FOUND",
-                        404
-                    );
-                }
-
-                ensureAvailableStock(inventory, quantity);
-
-                const nextReserved = inventory.quantityReserved + quantity;
-                ensureSafeQuantityResult(nextReserved, "quantityReserved");
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityReserved: {
-                            increment: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.RESERVATION,
-                    quantityDelta: quantity,
-                    referenceType: metadata.referenceType || "RESERVATION",
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Inventory reserved successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
-    }
+        return {
+            message: "Inventory reserved successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function releaseInventory(input: InventoryOperationInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const warehouseId = normalizeUuid(
-            input.warehouseId,
-            "warehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-        const metadata = normalizeMovementMetadata(input);
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const warehouseId = normalizeUuid(input.warehouseId, "warehouseId");
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+    const metadata = normalizeMovementMetadata(input);
 
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, false);
-                await assertWarehouseExists(tx, warehouseId, false);
+    return runInventoryTransaction(async (tx) => {
+        const result = await releaseInventoryInTransaction(tx, {
+            variantId,
+            warehouseId,
+            quantity,
+            ...metadata,
+        });
 
-                const inventory = await getInventoryRecord(
-                    tx,
-                    variantId,
-                    warehouseId
-                );
-
-                if (!inventory) {
-                    throw new InventoryServiceError(
-                        "No inventory record exists for this variant in the selected warehouse.",
-                        "INVENTORY_NOT_FOUND",
-                        404
-                    );
-                }
-
-                if (inventory.quantityReserved < quantity) {
-                    throw new InventoryServiceError(
-                        "The release quantity exceeds the reserved quantity.",
-                        "INSUFFICIENT_RESERVED_STOCK",
-                        409
-                    );
-                }
-
-                const updated = await tx.inventory.update({
-                    where: { id: inventory.id },
-                    data: {
-                        quantityReserved: {
-                            decrement: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const movement = await createMovement(tx, {
-                    variantId,
-                    warehouseId,
-                    movementType: MovementType.RESERVATION_RELEASE,
-                    quantityDelta: -quantity,
-                    referenceType: metadata.referenceType || "RESERVATION",
-                    referenceId: metadata.referenceId,
-                    note: metadata.note,
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Inventory reservation released successfully.",
-                    data: {
-                        inventory: {
-                            ...updated,
-                            quantityAvailable:
-                                updated.quantityOnHand -
-                                updated.quantityReserved,
-                        },
-                        movement,
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
-    }
+        return {
+            message: "Inventory reservation released successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function transferInventory(input: InventoryTransferInput) {
-    try {
-        const variantId = normalizeUuid(input.variantId, "variantId");
-        const sourceWarehouseId = normalizeUuid(
-            input.sourceWarehouseId,
-            "sourceWarehouseId"
+    const variantId = normalizeUuid(input.variantId, "variantId");
+    const sourceWarehouseId = normalizeUuid(
+        input.sourceWarehouseId,
+        "sourceWarehouseId"
+    );
+    const destinationWarehouseId = normalizeUuid(
+        input.destinationWarehouseId,
+        "destinationWarehouseId"
+    );
+    const quantity = normalizePositiveInteger(input.quantity, "quantity");
+
+    if (sourceWarehouseId === destinationWarehouseId) {
+        throw new InventoryServiceError(
+            "Source and destination warehouses must be different.",
+            "INVALID_TRANSFER_WAREHOUSES",
+            400
         );
-        const destinationWarehouseId = normalizeUuid(
-            input.destinationWarehouseId,
-            "destinationWarehouseId"
-        );
-        const quantity = normalizePositiveInteger(
-            input.quantity,
-            "quantity"
-        );
-
-        if (sourceWarehouseId === destinationWarehouseId) {
-            throw new InventoryServiceError(
-                "Source and destination warehouses must be different.",
-                "INVALID_TRANSFER_WAREHOUSES",
-                400
-            );
-        }
-
-        const metadata = normalizeMovementMetadata({
-            ...input,
-            referenceType: "TRANSFER",
-        });
-        const transferReferenceId =
-            metadata.referenceId ?? randomUUID();
-
-        return await prisma.$transaction(
-            async (tx) => {
-                await assertVariantExists(tx, variantId, false);
-                await assertWarehouseExists(tx, sourceWarehouseId, true);
-                await assertWarehouseExists(
-                    tx,
-                    destinationWarehouseId,
-                    true
-                );
-
-                const sourceInventory = await getInventoryRecord(
-                    tx,
-                    variantId,
-                    sourceWarehouseId
-                );
-
-                if (!sourceInventory) {
-                    throw new InventoryServiceError(
-                        "No inventory record exists for this variant in the source warehouse.",
-                        "SOURCE_INVENTORY_NOT_FOUND",
-                        404
-                    );
-                }
-
-                ensureAvailableStock(sourceInventory, quantity);
-
-                const destinationInventory =
-                    await getOrCreateInventoryRecord(
-                        tx,
-                        variantId,
-                        destinationWarehouseId
-                    );
-
-                const nextDestinationQuantity =
-                    destinationInventory.quantityOnHand + quantity;
-
-                ensureSafeQuantityResult(
-                    nextDestinationQuantity,
-                    "quantityOnHand"
-                );
-
-                const updatedSource = await tx.inventory.update({
-                    where: { id: sourceInventory.id },
-                    data: {
-                        quantityOnHand: {
-                            decrement: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const updatedDestination = await tx.inventory.update({
-                    where: { id: destinationInventory.id },
-                    data: {
-                        quantityOnHand: {
-                            increment: quantity,
-                        },
-                    },
-                    include: {
-                        productVariants: true,
-                        warehouses: true,
-                    },
-                });
-
-                const sourceMovement = await createMovement(tx, {
-                    variantId,
-                    warehouseId: sourceWarehouseId,
-                    movementType: MovementType.STOCKOUT,
-                    quantityDelta: -quantity,
-                    referenceType: "TRANSFER",
-                    referenceId: transferReferenceId,
-                    note: metadata.note || "Inventory transfer out.",
-                    createdBy: metadata.createdBy,
-                });
-
-                const destinationMovement = await createMovement(tx, {
-                    variantId,
-                    warehouseId: destinationWarehouseId,
-                    movementType: MovementType.STOCKIN,
-                    quantityDelta: quantity,
-                    referenceType: "TRANSFER",
-                    referenceId: transferReferenceId,
-                    note: metadata.note || "Inventory transfer in.",
-                    createdBy: metadata.createdBy,
-                });
-
-                return {
-                    message: "Inventory transferred successfully.",
-                    data: {
-                        referenceId: transferReferenceId,
-                        source: {
-                            inventory: {
-                                ...updatedSource,
-                                quantityAvailable:
-                                    updatedSource.quantityOnHand -
-                                    updatedSource.quantityReserved,
-                            },
-                            movement: sourceMovement,
-                        },
-                        destination: {
-                            inventory: {
-                                ...updatedDestination,
-                                quantityAvailable:
-                                    updatedDestination.quantityOnHand -
-                                    updatedDestination.quantityReserved,
-                            },
-                            movement: destinationMovement,
-                        },
-                    },
-                };
-            },
-            {
-                isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            }
-        );
-    } catch (error) {
-        throwPrismaError(error);
     }
+
+    const metadata = normalizeMovementMetadata({
+        ...input,
+        referenceType: InventoryReferenceType.TRANSFER,
+        referenceId: input.referenceId ?? randomUUID(),
+    });
+    const transferReferenceId = metadata.referenceId!;
+
+    return runInventoryTransaction(async (tx) => {
+        const result = await transferInventoryInTransaction(tx, {
+            variantId,
+            sourceWarehouseId,
+            destinationWarehouseId,
+            quantity,
+            ...metadata,
+            referenceId: transferReferenceId,
+        });
+
+        return {
+            message: "Inventory transferred successfully.",
+            data: result,
+        };
+    });
 }
 
 export async function listInventoryMovements(
@@ -1503,18 +934,34 @@ export async function listInventoryMovements(
             query.referenceId,
             "referenceId"
         );
+        const orderId = normalizeOptionalUuid(query.orderId, "orderId");
         const createdBy = normalizeOptionalUuid(
             query.createdBy,
             "createdBy"
         );
 
-        const referenceType =
-            query.referenceType === undefined
-                ? undefined
-                : normalizeText(query.referenceType, "referenceType", {
-                      required: true,
-                      maxLength: MAX_REFERENCE_TYPE_LENGTH,
-                  });
+        const referenceType = (() => {
+            if (query.referenceType === undefined) return undefined;
+
+            const value = normalizeText(query.referenceType, "referenceType", {
+                required: true,
+                maxLength: MAX_REFERENCE_TYPE_LENGTH,
+            });
+
+            if (
+                !Object.values(InventoryReferenceType).includes(
+                    value as InventoryReferenceType
+                )
+            ) {
+                throw new InventoryServiceError(
+                    "referenceType is invalid.",
+                    "INVALID_REFERENCE_TYPE",
+                    400
+                );
+            }
+
+            return value as InventoryReferenceType;
+        })();
 
         const from = normalizeDate(query.from, "from");
         const to = normalizeDate(query.to, "to");
@@ -1535,6 +982,7 @@ export async function listInventoryMovements(
                 : {}),
             ...(referenceType ? { referenceType } : {}),
             ...(referenceId ? { referenceId } : {}),
+            ...(orderId ? { orderId } : {}),
             ...(createdBy ? { createdBy } : {}),
             ...(from || to
                 ? {

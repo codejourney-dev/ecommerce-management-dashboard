@@ -84,6 +84,30 @@ function buildOrderInclude() {
                         },
                     },
                 },
+                warehouseAllocations: {
+                    orderBy: [
+                        { createdAt: "asc" as const },
+                        { id: "asc" as const },
+                    ],
+                    include: {
+                        inventory: {
+                            include: {
+                                warehouses: {
+                                    select: {
+                                        id: true,
+                                        name: true,
+                                        code: true,
+                                        address: true,
+                                        priority: true,
+                                    },
+                                },
+                            },
+                        },
+                        confirmedByAdmin: {
+                            select: { id: true, name: true },
+                        },
+                    },
+                },
             },
         },
         orderHistory: {
@@ -107,6 +131,32 @@ function buildOrderInclude() {
                 amountRial: true,
                 createdAt: true,
             },
+        },
+        allocationHistory: {
+            orderBy: [
+                { createdAt: "desc" as const },
+                { id: "desc" as const },
+            ],
+            include: {
+                changedBy: {
+                    select: { id: true, name: true },
+                },
+                orderItem: {
+                    select: {
+                        id: true,
+                        productName: true,
+                        variantTitle: true,
+                        sku: true,
+                    },
+                },
+            },
+        },
+        documents: {
+            where: { isCurrent: true },
+            orderBy: [
+                { documentType: "asc" as const },
+                { version: "desc" as const },
+            ],
         },
     } satisfies Prisma.OrderInclude;
 }

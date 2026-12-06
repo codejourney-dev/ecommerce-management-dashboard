@@ -188,6 +188,49 @@ describe("Order Pricing Service - Order Item Validation", () => {
     expect(findMany).toHaveBeenCalledOnce();
   });
 
+  it("rejects a quantity below minOrderQuantity", async () => {
+    findMany.mockResolvedValue([{ ...mockVariant, minOrderQuantity: 3, maxOrderQuantity: null }]);
+
+    await expect(
+      validateOrderItems([{ variantId: VARIANT_ID_1, quantity: 2 }]),
+    ).rejects.toMatchObject({
+      code: "MIN_ORDER_QUANTITY_NOT_MET",
+      statusCode: 400,
+    });
+  });
+
+  it("accepts a quantity exactly equal to minOrderQuantity", async () => {
+    findMany.mockResolvedValue([{ ...mockVariant, minOrderQuantity: 3, maxOrderQuantity: 5 }]);
+
+    const result = await validateOrderItems([
+      { variantId: VARIANT_ID_1, quantity: 3 },
+    ]);
+
+    expect(result[0]?.quantity).toBe(3);
+  });
+
+  it("rejects a quantity above maxOrderQuantity", async () => {
+    findMany.mockResolvedValue([{ ...mockVariant, minOrderQuantity: 1, maxOrderQuantity: 5 }]);
+
+    await expect(
+      validateOrderItems([{ variantId: VARIANT_ID_1, quantity: 6 }]),
+    ).rejects.toMatchObject({
+      code: "MAX_ORDER_QUANTITY_EXCEEDED",
+      statusCode: 400,
+    });
+  });
+
+  it("rejects an invalid purchase-limit configuration", async () => {
+    findMany.mockResolvedValue([{ ...mockVariant, minOrderQuantity: 5, maxOrderQuantity: 3 }]);
+
+    await expect(
+      validateOrderItems([{ variantId: VARIANT_ID_1, quantity: 5 }]),
+    ).rejects.toMatchObject({
+      code: "INVALID_PURCHASE_LIMIT_CONFIGURATION",
+      statusCode: 500,
+    });
+  });
+
   // Duplicate Variants
 
   it("rejects duplicate product variant IDs", async () => {
@@ -233,6 +276,8 @@ describe("Order Pricing Service - Order Item Validation", () => {
             sku: true,
             title: true,
             priceRial: true,
+            minOrderQuantity: true,
+            maxOrderQuantity: true,
             discountType: true,
             discountPercent: true,
             discountAmountRial: true,

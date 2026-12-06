@@ -247,6 +247,7 @@ export const listInventoryMovementsController = createController(
                 req.query.referenceId,
                 "referenceId"
             ),
+            orderId: parseOptionalUuid(req.query.orderId, "orderId"),
             createdBy: parseOptionalUuid(req.query.createdBy, "createdBy"),
             from: parseOptionalDate(req.query.from, "from"),
             to: parseOptionalDate(req.query.to, "to"),

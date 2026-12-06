@@ -1,10 +1,6 @@
 import { Router } from "express";
-import {
-    authenticateAdmin,
-} from "../middlewares/authenticate.middleware.js";
-import {
-    verifySessionCsrf,
-} from "../middlewares/csrf.middleware.js";
+import { authenticateAdmin } from "../middlewares/authenticate.middleware.js";
+import { verifySessionCsrf } from "../middlewares/csrf.middleware.js";
 import { authorize } from "../middlewares/authorize.middleware.js";
 import {
     listInventoryController,
@@ -18,13 +14,11 @@ import {
     reserveInventoryController,
     releaseInventoryController,
     transferInventoryController,
-    listInventoryMovementsController,
-    getInventoryMovementByIdController,
 } from "../controllers/inventory.controller.js";
 
 const router = Router();
 
-// Read inventory records and stock summaries.
+// Read-only inventory records and stock summaries.
 router.get(
     "/",
     authenticateAdmin,
@@ -33,20 +27,6 @@ router.get(
 );
 
 // Keep specific paths before "/:id" to avoid route-parameter collisions.
-router.get(
-    "/movements",
-    authenticateAdmin,
-    authorize("inventory.view"),
-    listInventoryMovementsController
-);
-
-router.get(
-    "/movements/:id",
-    authenticateAdmin,
-    authorize("inventory.view"),
-    getInventoryMovementByIdController
-);
-
 router.get(
     "/variants/:variantId",
     authenticateAdmin,
